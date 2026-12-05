@@ -16,6 +16,7 @@ from lib.identity.guard import execution
 from lib.store import plan, r2, workload
 from lib.store.workload import place, staged
 from lib.package.openwrt import operation
+from lib.package.simplex import operation as simplex_operation
 
 DEPENDENCIES = "dependencies.tar.gz"
 RELEASE = ("repository", "marker", "commit", "tree")
@@ -26,8 +27,7 @@ LAYERED = sorted({spec["action"] for spec in resources.read_json("units.json")["
 RUNNER = BUILD["runner"]
 PRIMARY = next(target for target in BUILD["targets"] if target["name"] == BUILD["primary"])
 CARGO = (["lib.cargo.basis", "lib.cargo.build"], ["build/config.json", "identity/format.json"])
-DEBIAN = (["lib.package.debian.package"], ["releases.json"])
-VERIFYING = (["lib.package.debian.verify"], ["build/config.json"])
+DEBIAN, VERIFYING = (["lib.package.debian.package"], ["releases.json"]), (["lib.package.debian.verify"], ["build/config.json"])
 
 
 def declared(source):
@@ -120,7 +120,7 @@ def binding(document):
 
 def bind_target(bucket, document, held, target):
     entry = plan.planned(document, f"bind-{target['name']}")
-    binary = document["entries"][f"binary-{target['name']}"]["key"]
+    binary = simplex_operation.built_key(document["entries"], target["name"])
     identity = {field: document["context"][field] for field in RELEASE}
     held_basis = {"entry": {"kind": "binary-identity", "binary": binary}, "identity": identity}
     resolved(entry, held_basis, (["lib.identity.bind"], ["identity/format.json"]))
@@ -263,6 +263,7 @@ def step(held):
 
 ACTIONS = {
     "binary": (run_binary, ["source", "target", *PLANNED]),
+    "simplex": (simplex_operation.run_simplex, ["source", "target", *PLANNED]),
     "cargo-check": (execution.cargo_check, ["source", "target", *PLANNED]),
     "suite": (run_suite, ["source", "target", *PLANNED]),
     "bind": (run_bind, [*PLANNED]),

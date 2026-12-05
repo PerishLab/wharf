@@ -18,6 +18,7 @@ from lib.process.promotion import preflight
 from lib.refusal import Refusal
 from lib.store import plan, r2, workload
 from lib.package.openwrt import operation
+from lib.package.simplex import operation as simplex_operation
 from lib.process.trial import declaration as trial
 
 BUILD = resources.read_json("build/config.json")
@@ -31,9 +32,6 @@ MEDIA = ("npm", "oci", "chart", "cargo", "release", "channel")
 IDENTITY = ("repository", "marker", "commit", "tree")
 CONTEXT = IDENTITY + ("wharf", "run", "attempt")
 TAKEN = IDENTITY + ("wharf", "run", "attempt", "source", "steps", "preparing", "preparation")
-CHECKED = ("repository", "marker")
-SOURCED = ("source",)
-NAMED = ("repository",)
 
 
 def declared(source, product):
@@ -52,6 +50,8 @@ def declared(source, product):
 def binaries(held, bucket, entries):
     identity = {field: held[field] for field in IDENTITY}
     listed = declared(held["source"], plan.product(identity))
+    if simplex_operation.carried(held["source"]):
+        return simplex_operation.plan_binaries(held, bucket, entries, listed)
     for target in (target for target in BUILD["targets"] if target["target"] in release.targets(held["source"])):
         known, names = target["name"], executables.built(listed, target["target"])
         if not names:
@@ -285,7 +285,7 @@ def main(argv=None):
     given = sys.argv[1:] if argv is None else argv
     try:
         action, rest = parameters.acted("plan", ACTIONS, given)
-        values, origins = parameters.resolve(action, {"record": TAKEN, "check": CHECKED, "source": SOURCED, "named": NAMED}[action], rest)
+        values, origins = parameters.resolve(action, {"record": TAKEN, "check": ("repository", "marker"), "source": ("source",), "named": ("repository",)}[action], rest)
         print("\n".join(parameters.report(values, origins)), file=sys.stderr)
         result = ACTIONS[action](values)
     except Refusal as refusal:
