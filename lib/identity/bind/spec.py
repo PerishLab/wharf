@@ -2,6 +2,7 @@ import hashlib
 import re
 
 from lib.content import canonical, implementation
+from lib.package.simplex.spec import MODULES as SIMPLEX
 from lib.refusal import Refusal
 
 TARGET = "x86_64-unknown-linux-gnu"

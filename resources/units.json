@@ -132,6 +132,12 @@
       "prepare": [
         "rust"
       ]
+    },
+    "simplex": {
+      "action": "simplex",
+      "verb": "build",
+      "object": "simplex",
+      "per": "target"
     }
   }
 }

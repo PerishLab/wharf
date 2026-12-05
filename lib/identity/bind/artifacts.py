@@ -10,10 +10,14 @@ from lib.identity import bind, elf, region
 from lib.identity.format import LAYOUT, SIZE
 from lib.identity.bind.spec import LIMIT, TARGET, entry, require, sha
 from lib.media import archive
+from lib.package.simplex import proof as simplex_proof
 from lib.refusal import Refusal
 
 
 def configuration(basis):
+    if isinstance(basis, dict) and basis.get("entry", {}).get("kind") == "simplex-binary":
+        simplex_proof.configuration(basis, TARGET, "ubuntu-24.04")
+        return
     require(set(basis) == {"entry", "toolchain", "manifest", "members", "lock", "config", "widened"} and basis["widened"] == WIDENED, "build basis is incomplete or has unknown widening")
     held = basis["entry"]
     require(set(held) == {"kind", "packages", "binaries", "target", "runner"} and held["kind"] == "cargo-binary" and held["target"] == TARGET and held["runner"] == "ubuntu-24.04", "build basis target or runner is unsupported")
@@ -48,12 +52,18 @@ def binaries(public, declaration, built, bound):
     require(set(built["files"]) == expected_files and set(bound["files"]) == expected_files, "binary workload has missing or extra executables")
     basis = built["basis"]
     configuration(basis)
-    require(basis.get("entry", {}).get("kind") == "cargo-binary" and basis["entry"].get("target") == TARGET and basis["entry"].get("binaries") == names, "build basis differs from the frozen declaration")
+    kind = basis.get("entry", {}).get("kind")
+    require(kind in ("cargo-binary", "simplex-binary") and basis["entry"].get("target") == TARGET and basis["entry"].get("binaries") == names, "build basis differs from the frozen declaration")
     require(bound["basis"] == {"entry": {"kind": "binary-identity", "binary": built["key"]}, "identity": source}, "binding basis differs from the build and release")
     receipt = built["receipt"]
-    require(receipt.get("action") == "ship.binary" and receipt.get("product") == source["repository"].split("/")[1] and receipt.get("target") == TARGET and receipt.get("binaries") == names, "build receipt identity differs")
-    require(receipt.get("toolchain") == basis.get("toolchain", {}).get("channel") and receipt.get("packages") == basis["entry"].get("packages") and isinstance(receipt.get("rustc"), str) and receipt["rustc"], "build receipt configuration is incomplete")
-    require(receipt.get("files") == {name: entry(body) for name, body in built["files"].items() if name != "receipt.json"}, "build receipt bytes differ from recorded files")
+    expected_hashes = {name: entry(body) for name, body in built["files"].items() if name != "receipt.json"}
+    product = source["repository"].split("/")[1]
+    if kind == "simplex-binary":
+        simplex_proof.receipt(receipt, basis, (product, TARGET, names, expected_hashes))
+    else:
+        require(receipt.get("action") == "ship.binary" and receipt.get("product") == product and receipt.get("target") == TARGET and receipt.get("binaries") == names, "build receipt identity differs")
+        require(receipt.get("toolchain") == basis.get("toolchain", {}).get("channel") and receipt.get("packages") == basis["entry"].get("packages") and isinstance(receipt.get("rustc"), str) and receipt["rustc"], "build receipt configuration is incomplete")
+        require(receipt.get("files") == expected_hashes, "build receipt bytes differ from recorded files")
     result = {}
     for name in names:
         filename = name + "-" + TARGET

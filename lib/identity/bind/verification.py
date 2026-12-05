@@ -4,8 +4,9 @@ from pathlib import Path
 
 from lib.content import canonical, implementation
 from lib.identity.bind import artifacts, comparison, control, storage
-from lib.identity.bind.spec import BIND, CARGO, FIELDS, TARGET, require, sha
+from lib.identity.bind.spec import BIND, CARGO, FIELDS, SIMPLEX, TARGET, require, sha
 from lib.media import release
+from lib.package.simplex import proof as simplex_proof
 from lib.store import plan
 
 
@@ -27,11 +28,13 @@ def chain(bucket, source, document, declaration):
     context = document["context"]
     require({name: context.get(name) for name in FIELDS} == source and plan.combination(context["snapshot"])["source"] == source, "binary plan or snapshot belongs to another source")
     entries = document["entries"]
-    require(all(name in entries and isinstance(entries[name].get("key"), str) for name in ("binary-linux", "bind-linux")), "publication plan has no complete Linux binary chain")
-    built = storage.read(bucket, entries["binary-linux"]["key"], implementation.resourced(*CARGO))
+    built_name, kind = simplex_proof.select(entries, "linux")
+    modules = CARGO if kind == "cargo" else SIMPLEX
+    built = storage.read(bucket, entries[built_name]["key"], implementation.resourced(*modules))
     bound = storage.read(bucket, entries["bind-linux"]["key"], implementation.resourced(*BIND))
-    require(built["basis"].get("toolchain", {}).get("channel") == context["snapshot"]["domain"].get("rust.version"), "build toolchain differs from the complete publication resolution")
-    for loaded, name in ((built, "binary-linux"), (bound, "bind-linux")):
+    if kind == "cargo":
+        require(built["basis"].get("toolchain", {}).get("channel") == context["snapshot"]["domain"].get("rust.version"), "build toolchain differs from the complete publication resolution")
+    for loaded, name in ((built, built_name), (bound, "bind-linux")):
         require(loaded["record"].get("context", {}).get("repository") == source["repository"], "binary producer belongs to another product")
         storage.producer(bucket, loaded, name)
     return {"declaration": declaration, "build": built, "binding": bound, "binaries": artifacts.binaries({"source": source}, declaration, built, bound)}

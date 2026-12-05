@@ -1,0 +1,148 @@
+import hashlib
+import io
+import json
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from lib.package.simplex import build, seed
+from lib.refusal import Refusal
+
+LINUX = "x86_64-unknown-linux-gnu"
+WINDOWS = "x86_64-pc-windows-msvc"
+
+
+def sha256(body):
+    return hashlib.sha256(body).hexdigest()
+
+
+def make_tar(name, body):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        entry = tarfile.TarInfo(name)
+        entry.size = len(body)
+        archive.addfile(entry, io.BytesIO(body))
+    return buf.getvalue()
+
+
+def make_zip(name, body):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(name, body)
+    return buf.getvalue()
+
+
+class SimplexSeedTests(unittest.TestCase):
+    def test_pinned_tar_zip_and_raw(self):
+        driver_bytes = b"#!/bin/sh\necho simplex\n"
+        tar_bytes = make_tar("bin/simplex", driver_bytes)
+        zip_bytes = make_zip("simplex.exe", driver_bytes)
+        urls = {
+            "https://releases.simplex.perish.uk/s.tar.gz": tar_bytes,
+            "https://releases.simplex.perish.uk/s.zip": zip_bytes,
+            "https://releases.simplex.perish.uk/simplex-raw": driver_bytes,
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            dest = Path(scratch)
+            path, facts = seed.acquire({"mode": "pinned", "url": "https://releases.simplex.perish.uk/s.tar.gz", "digest": sha256(tar_bytes)}, LINUX, dest / "a", reader=urls.__getitem__)
+            self.assertEqual(path.read_bytes(), driver_bytes)
+            self.assertEqual(facts["driver_sha256"], sha256(driver_bytes))
+            path_w, facts_w = seed.acquire({"mode": "pinned", "url": "https://releases.simplex.perish.uk/s.zip", "digest": sha256(zip_bytes)}, WINDOWS, dest / "b", reader=urls.__getitem__)
+            self.assertEqual(path_w.name, "simplex.exe")
+            self.assertEqual(facts_w["archive_sha256"], sha256(zip_bytes))
+            path_r, _ = seed.acquire({"mode": "pinned", "url": "https://releases.simplex.perish.uk/simplex-raw", "digest": sha256(driver_bytes)}, LINUX, dest / "c", reader=urls.__getitem__)
+            self.assertEqual(path_r.read_bytes(), driver_bytes)
+
+    def test_refuses_mismatch_non_https_and_redirect(self):
+        tar_bytes = make_tar("simplex", b"bin")
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaisesRegex(Refusal, "digest mismatch"):
+                seed.acquire({"mode": "pinned", "url": "https://releases.simplex.perish.uk/s.tar.gz", "digest": "0" * 64}, LINUX, Path(scratch), reader=lambda _: tar_bytes)
+        with self.assertRaisesRegex(Refusal, "valid https URL"):
+            seed.fetch("http://releases.simplex.perish.uk/s.tar.gz")
+        with self.assertRaisesRegex(Refusal, "HTTP redirect"):
+            seed.BlockedRedirect().redirect_request(None, None, 302, "Found", {}, "https://other.example")
+
+    def test_channel_chain_verification(self):
+        driver_bytes = b"simplex-driver-bytes"
+        tar_bytes = make_tar("simplex", driver_bytes)
+        seal_doc = json.dumps({"artifacts": {"linux-x64": {"path": "v1/objects/simplex-linux-x64.tar.gz", "sha256": sha256(tar_bytes)}}}).encode()
+        chan_doc = json.dumps({"seal": {"path": "v1/releases/stable/v0.1.0/seal.json", "sha256": sha256(seal_doc)}}).encode()
+        remote = {
+            "https://releases.simplex.perish.uk/v1/channels/stable.json": chan_doc,
+            "https://releases.simplex.perish.uk/v1/releases/stable/v0.1.0/seal.json": seal_doc,
+            "https://releases.simplex.perish.uk/v1/objects/simplex-linux-x64.tar.gz": tar_bytes,
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            path, facts = seed.acquire({"mode": "channel", "authority": "https://releases.simplex.perish.uk", "channel": "stable"}, LINUX, Path(scratch), reader=remote.__getitem__)
+            self.assertEqual(path.read_bytes(), driver_bytes)
+            self.assertEqual(facts["mode"], "channel")
+            self.assertEqual(facts["archive_sha256"], sha256(tar_bytes))
+
+
+class SimplexBuildTests(unittest.TestCase):
+    def _fake_acquire(self, spec_held, target, destination):
+        destination.mkdir(parents=True, exist_ok=True)
+        driver = destination / "simplex"
+        driver.write_bytes(b"driver")
+        return driver, {"mode": "pinned", "url": "https://releases.simplex.perish.uk/s.tar.gz", "archive_sha256": "1" * 64, "driver_sha256": sha256(b"driver")}
+
+    def test_bootstrap_fixed_point_and_source_immutability(self):
+        calls = []
+
+        def fake_stream(argv, cwd, env):
+            calls.append((argv, cwd, env))
+            out = Path(argv[argv.index("-o") + 1])
+            (Path(cwd) / "mutated.txt").write_text("dirty")
+            payload = b"sxc-bin" if argv[2] == "lemmas/compiler/cli/process.sx" else f"built:{argv[2]}:{env['SIMPLEX_BUILD_TARGET']}:{env['SIMPLEX_BUILD_CHANNEL']}:{env['SIMPLEX_BUILD_COMMIT']}".encode()
+            out.write_bytes(payload)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            src = root / "src"
+            src.mkdir()
+            (src / "simplex.toml").write_text("[package]\nname = \"simplex\"\n")
+            out = root / "out"
+            request = build.Build(src, "simplex", ("simplex",), LINUX, out)
+            receipt = build.build(request, {"bootstrap": True, "seed": {"mode": "pinned"}}, build.Tools(stream=fake_stream, acquire=self._fake_acquire))
+            self.assertFalse((src / "mutated.txt").exists())
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(receipt["action"], "ship.simplex")
+            self.assertTrue(receipt["bootstrap"])
+            self.assertIn(f"simplex-{LINUX}", receipt["files"])
+            self.assertEqual(json.loads((out / "receipt.json").read_text()), receipt)
+
+    def test_bootstrap_mismatch_refuses(self):
+        counter = {"n": 0}
+
+        def diverging(argv, cwd, env):
+            counter["n"] += 1
+            out = Path(argv[argv.index("-o") + 1])
+            out.write_bytes(f"stage-{counter['n']}".encode())
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            src = root / "src"
+            src.mkdir()
+            request = build.Build(src, "simplex", ("simplex",), LINUX, root / "out")
+            with self.assertRaisesRegex(Refusal, "fixed-point mismatch"):
+                build.build(request, {"bootstrap": True, "seed": {"mode": "pinned"}}, build.Tools(stream=diverging, acquire=self._fake_acquire))
+
+    def test_non_bootstrap_single_stage(self):
+        calls = []
+
+        def single(argv, cwd, env):
+            calls.append(argv)
+            Path(argv[argv.index("-o") + 1]).write_bytes(b"app-bin")
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            src = root / "src"
+            src.mkdir()
+            request = build.Build(src, "demo", ("demo",), LINUX, root / "out")
+            receipt = build.build(request, {"bootstrap": False, "seed": {"mode": "pinned"}}, build.Tools(stream=single, acquire=self._fake_acquire))
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(receipt["bootstrap"])
+            self.assertEqual((root / "out" / f"demo-{LINUX}").read_bytes(), b"app-bin")

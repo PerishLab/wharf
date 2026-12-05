@@ -4,7 +4,8 @@ import re
 from lib.cargo.basis import WIDENED
 from lib.content import canonical, implementation
 from lib.identity.bind import inventory, storage
-from lib.identity.bind.spec import BIND, CARGO
+from lib.identity.bind.spec import BIND, CARGO, SIMPLEX
+from lib.package.simplex import proof as simplex_proof
 from lib.process.association import binary
 from lib.process.association.spec import entry, filename, require, target
 from lib.store import plan
@@ -18,6 +19,9 @@ def frozen(document, source):
 
 
 def configuration(basis, selected):
+    if isinstance(basis, dict) and basis.get("entry", {}).get("kind") == "simplex-binary":
+        simplex_proof.configuration(basis, selected, target(selected)["runner"])
+        return
     require(set(basis) == {"entry", "toolchain", "manifest", "members", "lock", "config", "widened"} and basis["widened"] == WIDENED, "native build basis is incomplete")
     held = basis["entry"]
     require(set(held) == {"kind", "packages", "binaries", "target", "runner"} and held["kind"] == "cargo-binary" and held["target"] == selected and held["runner"] == target(selected)["runner"], "native build target or runner differs")
@@ -40,9 +44,14 @@ def binaries(subject, declared, built, bound):
     configuration(built["basis"], selected)
     require(built["basis"]["entry"]["binaries"] == names and bound["basis"] == {"entry": {"kind": "binary-identity", "binary": built["key"]}, "identity": source}, "native workload basis differs from declaration or build")
     receipt = built["receipt"]
-    require(receipt.get("action") == "ship.binary" and receipt.get("product") == source["repository"].split("/")[1] and receipt.get("target") == selected and receipt.get("binaries") == names, "native build receipt identity differs")
-    require(receipt.get("toolchain") == built["basis"]["toolchain"]["channel"] and receipt.get("packages") == built["basis"]["entry"]["packages"] and isinstance(receipt.get("rustc"), str) and receipt["rustc"], "native build receipt configuration differs")
-    require(receipt.get("files") == {name: entry(body) for name, body in built["files"].items() if name != "receipt.json"}, "native build receipt bytes differ")
+    expected_hashes = {name: entry(body) for name, body in built["files"].items() if name != "receipt.json"}
+    product = source["repository"].split("/")[1]
+    if built["basis"]["entry"]["kind"] == "simplex-binary":
+        simplex_proof.receipt(receipt, built["basis"], (product, selected, names, expected_hashes))
+    else:
+        require(receipt.get("action") == "ship.binary" and receipt.get("product") == product and receipt.get("target") == selected and receipt.get("binaries") == names, "native build receipt identity differs")
+        require(receipt.get("toolchain") == built["basis"]["toolchain"]["channel"] and receipt.get("packages") == built["basis"]["entry"]["packages"] and isinstance(receipt.get("rustc"), str) and receipt["rustc"], "native build receipt configuration differs")
+        require(receipt.get("files") == expected_hashes, "native build receipt bytes differ")
     result = {}
     for name in names:
         body = built["files"][filename(name, selected)]
@@ -64,11 +73,13 @@ def verify(bucket, source, document, declared):
     specification = target(selected)
     context = document["context"]
     require(all(context.get(name) == value for name, value in source.items()) and plan.combination(context["snapshot"])["source"] == source, "native plan source differs")
-    names = ("binary-" + specification["unit"], "bind-" + specification["unit"])
-    require(all(name in document["entries"] for name in names), "native plan has no complete target build chain")
-    built = storage.read(bucket, document["entries"][names[0]]["key"], implementation.resourced(*CARGO))
+    built_name, kind = simplex_proof.select(document["entries"], specification["unit"])
+    names = (built_name, "bind-" + specification["unit"])
+    modules = CARGO if kind == "cargo" else SIMPLEX
+    built = storage.read(bucket, document["entries"][names[0]]["key"], implementation.resourced(*modules))
     bound = storage.read(bucket, document["entries"][names[1]]["key"], implementation.resourced(*BIND))
-    require(built["basis"]["toolchain"]["channel"] == context["snapshot"]["domain"]["rust.version"], "native toolchain differs from publication resolution")
+    if kind == "cargo":
+        require(built["basis"]["toolchain"]["channel"] == context["snapshot"]["domain"]["rust.version"], "native toolchain differs from publication resolution")
     for loaded, name in zip((built, bound), names):
         require(loaded["record"].get("context", {}).get("repository") == source["repository"], "native workload producer belongs to another product")
         storage.producer(bucket, loaded, name)
