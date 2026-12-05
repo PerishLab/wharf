@@ -27,7 +27,7 @@ class Violations(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         git(self.root, "init", "-q")
-        for name, body in {"AGENTS.md": "x\n", "CLAUDE.md": "@AGENTS.md\n", "LICENSE": "x\n"}.items():
+        for name, body in {"AGENTS.md": "x\n", "LICENSE": "x\n"}.items():
             (self.root / name).write_text(body)
         (self.root / "lib").mkdir()
 
