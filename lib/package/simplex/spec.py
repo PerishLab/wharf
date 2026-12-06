@@ -116,5 +116,5 @@ def declared(source):
         per = overrides.get("simplex", {}).get("targets", targets) if isinstance(overrides, dict) and isinstance(overrides.get("simplex"), dict) else targets
         if "simplex" not in names or not all(target in per for target in targets):
             raise Refusal("[release.simplex].bootstrap requires simplex in every declared target")
-        regular(source, "lemmas/compiler/cli/process.sx")
+        regular(source, "lemmas/cli/process.sx")
     return {"bootstrap": bootstrap, "seed": parse_seed(table.get("seed", {}), targets)}

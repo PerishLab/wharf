@@ -77,7 +77,7 @@ def build(request, spec, tools=Tools()):
         driver, driver_facts = tools.acquire(spec["seed"], request.target, root / "seed")
         stage1 = root / "stage1"
         if spec["bootstrap"]:
-            sxc = compile_one(tools.stream, driver, "lemmas/compiler/cli/process.sx", (sx_target, root / f"sxc{request.suffix}", workspace, env))
+            sxc = compile_one(tools.stream, driver, "lemmas/cli/process.sx", (sx_target, root / f"sxc{request.suffix}", workspace, env))
             compile_stage(tools.stream, sxc, request, (sx_target, stage1, workspace, env))
             compiler = stage1 / f"simplex{request.suffix}"
             if not compiler.is_file():
@@ -100,7 +100,7 @@ def build(request, spec, tools=Tools()):
             named = request.artifact(name)
             target_file = output / named
             if "windows" in request.target:
-                body = pe.reproducible(body, target_file)
+                pe.reproducible(body)
             target_file.write_bytes(body)
             target_file.chmod(0o755)
             files[named] = {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}

@@ -25,8 +25,8 @@ def init_repo(root, plumb_toml, extra=None):
     (root / "simplex.toml").write_text("[package]\nname = \"simplex\"\n")
     (root / "apps" / "simplex").mkdir(parents=True, exist_ok=True)
     (root / "apps" / "simplex" / "main.sx").write_text("fn main() {}\n")
-    (root / "lemmas" / "compiler" / "cli").mkdir(parents=True, exist_ok=True)
-    (root / "lemmas" / "compiler" / "cli" / "process.sx").write_text("fn compile() {}\n")
+    (root / "lemmas" / "cli").mkdir(parents=True, exist_ok=True)
+    (root / "lemmas" / "cli" / "process.sx").write_text("fn compile() {}\n")
     for rel, body in (extra or {}).items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,7 +82,7 @@ class SimplexBasisTests(unittest.TestCase):
             self.assertEqual(resolved["seed"], {"mode": "channel", "authority": spec.AUTHORITY, "channel": "stable"})
             self.assertEqual(set(resolved["manifest"]), {"plumb.toml", "simplex.toml"})
             self.assertIn("apps/simplex/main.sx", resolved["sources"])
-            self.assertIn("lemmas/compiler/cli/process.sx", resolved["sources"])
+            self.assertIn("lemmas/cli/process.sx", resolved["sources"])
 
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
@@ -95,7 +95,7 @@ class SimplexBasisTests(unittest.TestCase):
             root = Path(scratch)
             toml = BASE_TOML.replace("bootstrap = true", "bootstrap = false")
             init_repo(root, toml)
-            (root / "lemmas" / "compiler" / "cli" / "process.sx").unlink()
+            (root / "lemmas" / "cli" / "process.sx").unlink()
             git_run(root, "add", "-A")
             git_run(root, "commit", "-m", "drop process")
             parsed = spec.declared(root)

@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import struct
 import tarfile
 import tempfile
 import unittest
@@ -9,9 +10,17 @@ from pathlib import Path
 
 from lib.package.simplex import build, seed
 from lib.refusal import Refusal
+from tests.lib.identity.test_pe import image
 
 LINUX = "x86_64-unknown-linux-gnu"
 WINDOWS = "x86_64-pc-windows-msvc"
+
+
+def pe_repro(kinds=(2, 16)):
+    entries = b"".join(struct.pack("<IIHHIIII", 0, 0, 0, 0, kind, 0, 0, 0) for kind in kinds)
+    held = bytearray(image(entries, sections=(".rdata",)))
+    struct.pack_into("<II", held, 88 + 112 + 6 * 8, 0x1000, len(entries))
+    return bytes(held)
 
 
 def sha256(body):
@@ -96,7 +105,7 @@ class SimplexBuildTests(unittest.TestCase):
             calls.append((argv, cwd, env))
             out = Path(argv[argv.index("-o") + 1])
             (Path(cwd) / "mutated.txt").write_text("dirty")
-            payload = b"sxc-bin" if argv[2] == "lemmas/compiler/cli/process.sx" else f"built:{argv[2]}:{env['SIMPLEX_BUILD_TARGET']}:{env['SIMPLEX_BUILD_CHANNEL']}:{env['SIMPLEX_BUILD_COMMIT']}".encode()
+            payload = b"sxc-bin" if argv[2] == "lemmas/cli/process.sx" else f"built:{argv[2]}:{env['SIMPLEX_BUILD_TARGET']}:{env['SIMPLEX_BUILD_CHANNEL']}:{env['SIMPLEX_BUILD_COMMIT']}".encode()
             out.write_bytes(payload)
 
         with tempfile.TemporaryDirectory() as scratch:
@@ -146,3 +155,38 @@ class SimplexBuildTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertFalse(receipt["bootstrap"])
             self.assertEqual((root / "out" / f"demo-{LINUX}").read_bytes(), b"app-bin")
+
+    def test_windows_keeps_body_after_reproducible_check(self):
+        payload = pe_repro()
+
+        def windows_stream(argv, cwd, env):
+            Path(argv[argv.index("-o") + 1]).write_bytes(payload)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            src = root / "src"
+            src.mkdir()
+            out = root / "out"
+            request = build.Build(src, "demo", ("demo",), WINDOWS, out)
+            receipt = build.build(request, {"bootstrap": False, "seed": {"mode": "pinned"}}, build.Tools(stream=windows_stream, acquire=self._fake_acquire))
+            artifact = out / f"demo-{WINDOWS}.exe"
+            self.assertEqual(artifact.read_bytes(), payload)
+            self.assertEqual(receipt["files"][artifact.name]["sha256"], sha256(payload))
+            self.assertEqual(receipt["files"][artifact.name]["size"], len(payload))
+
+    def test_windows_refuses_missing_reproducible_marker(self):
+        bad = image(bytes(64), sections=(".rdata",))
+
+        def windows_stream(argv, cwd, env):
+            Path(argv[argv.index("-o") + 1]).write_bytes(bad)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            src = root / "src"
+            src.mkdir()
+            out = root / "out"
+            request = build.Build(src, "demo", ("demo",), WINDOWS, out)
+            with self.assertRaisesRegex(Refusal, "debug"):
+                build.build(request, {"bootstrap": False, "seed": {"mode": "pinned"}}, build.Tools(stream=windows_stream, acquire=self._fake_acquire))
+            self.assertFalse((out / f"demo-{WINDOWS}.exe").exists())
+            self.assertFalse((out / "receipt.json").exists())
