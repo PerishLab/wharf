@@ -1,10 +1,13 @@
 import hashlib
 import json
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from lib.identity.guard import snapshot
 from lib.package.simplex import build as simplex_build, operation as simplex_operation, publish as simplex_publish
 from lib.process import git
 from lib.process.promotion import prepared
@@ -210,3 +213,66 @@ class SimplexPlanShipTests(unittest.TestCase):
                 pub_out = media.simplex_publish({"source": str(root), "repository": "PerishLab/wenzi", "marker": "v0.1.0-alpha.1", "commit": commit, "tree": tree, "wharf": "c" * 40, "run": "43", "attempt": "1", "planned": "1"})
             self.assertEqual(pub_out["lemmas"][0]["coordinate"], "perish/wenzi/0.1.0/alpha1")
             self.assertEqual(objects["perish/wenzi/0.1.0/alpha1/seal.toml"], seal_bytes)
+
+    def test_snapshot_prepared_keeps_resolved_simplex_on_path_for_guard(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            base = Path(scratch)
+            repo = base / "repo"
+            repo.mkdir()
+            (repo / "plumb.toml").write_text('[identity]\nns = "wenzi"\n[release.simplex]\nlemmas = ["wenzi"]\n')
+            (repo / "simplex.toml").write_text('schema = "simplex.workspace/v1"\nlemmas = ["wenzi"]\n')
+            (repo / "lemmas" / "wenzi").mkdir(parents=True)
+            (repo / "lemmas" / "wenzi" / "simplex.toml").write_text('schema = "simplex.lemma/v1"\n[lemma]\nscope = "perish"\nname = "wenzi"\nversion = "0.0.0"\nchannel = "stable"\n')
+            (repo / "lemmas" / "wenzi" / "glyph.sx").write_text("pub fn width() -> i64 { 1 }\n")
+            git_run(repo, "init")
+            git_run(repo, "config", "user.email", "test@perish.uk")
+            git_run(repo, "config", "user.name", "Test")
+            git_run(repo, "add", "-A")
+            git_run(repo, "commit", "-m", "wenzi")
+            commit = git_rev(repo, "HEAD")
+            tree = git_rev(repo, "HEAD^{tree}")
+
+            bin_dir = base / "local-bin"
+            bin_dir.mkdir()
+            share = base / "share"
+            for tool in ("plumb", "ectropy", "simplex"):
+                target_dir = share / tool / "v1"
+                target_dir.mkdir(parents=True)
+                exe = target_dir / tool
+                exe.write_text(f"binary-{tool}\n")
+                exe.chmod(0o755)
+                (bin_dir / tool).symlink_to(exe)
+            untrusted = bin_dir / "runseal"
+            untrusted.write_text("untrusted\n")
+            untrusted.chmod(0o755)
+            real_git = Path(shutil.which("git")).resolve()
+            ambient_path = os.pathsep.join([str(bin_dir), str(real_git.parent), "/usr/bin", "/bin"])
+            observed_guard_paths = []
+
+            def fake_inspect(argv, cwd, env):
+                prog = Path(argv[0]).name
+                if prog == "git":
+                    return snapshot.evidence.inspect(argv, cwd, env)
+                if argv[1:] == ["--version"]:
+                    return f"{prog} v1.0.0\n"
+                if prog == "plumb" and argv[1:3] == ["configuration", "install"]:
+                    return ""
+                if prog == "plumb" and argv[1] == "lift":
+                    return json.dumps({"context": "lift", "tree": tree, "packages": []})
+                if prog == "plumb" and argv[1] == "guard":
+                    observed_guard_paths.append(env["PATH"])
+                    return json.dumps({"ok": True})
+                raise AssertionError(f"unexpected tool call: {argv}")
+
+            identity = {"repository": "PerishLab/wenzi", "marker": "v0.1.0-beta.1", "commit": commit, "tree": tree}
+            request = snapshot.Request(repo, identity, {"rust.version": "1.96.1", "node.version": "24.0.0", "pnpm.version": "10.0.0"})
+            with mock.patch.dict(os.environ, {"PATH": ambient_path}, clear=False), \
+                mock.patch.object(snapshot, "controls", return_value={"plumb": "plumb v1.0.0", "ectropy": "ectropy v1.0.0"}), \
+                mock.patch.object(snapshot, "verified", side_effect=lambda held, head, res: fake_inspect([held["tools"]["plumb"]["path"], "guard", "--json", str(held["root"])], held["root"], held["env"]) and {"digest": "a" * 64}):
+                with snapshot.prepared(request, inspect=fake_inspect) as (checkout_root, record, confirm):
+                    self.assertTrue((checkout_root / "simplex.toml").is_file())
+                    confirm()
+            self.assertEqual(len(observed_guard_paths), 1)
+            guard_path = observed_guard_paths[0]
+            self.assertEqual(Path(shutil.which("simplex", path=guard_path)).resolve(), (share / "simplex" / "v1" / "simplex").resolve())
+            self.assertIsNone(shutil.which("runseal", path=guard_path))
