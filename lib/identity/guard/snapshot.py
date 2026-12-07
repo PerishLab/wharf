@@ -277,10 +277,10 @@ def prepared(request, inspect=evidence.inspect):
         if git(held, "rev-parse", "HEAD^{tree}") != request.identity["tree"]:
             raise Refusal("release marker checkout differs from the declared source")
         paths = git(held, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
-        if any(Path(name).name in {"package.json", "pnpm-lock.yaml"} for name in paths):
+        extra = (*(evidence.TOOLS[:2] if any(Path(name).name in {"package.json", "pnpm-lock.yaml"} for name in paths) else ()), *(("simplex",) if "simplex.toml" in paths else ()))
+        if extra:
             env["PATH"] = path
-            tools = evidence.tools(source, env, inspect)
-            held["tools"] = tools
+            held["tools"] = tools = evidence.tools(source, env, inspect, (*extra, *tools))
         if "Cargo.toml" in paths:
             rust(source, (tools, env, path), inspect)
             if tools["rustc"]["version"].split()[1] != domain["rust.version"]:
