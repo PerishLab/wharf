@@ -1146,7 +1146,7 @@ jobs:
     needs: [plan, layer-1, layer-2, layer-3, layer-4]
     if: ${{ (always() && !cancelled() && needs.plan.result == 'success' && inputs.repository == 'PerishLab/plumb' && !contains(inputs.marker, '-') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !inputs.prepare) && inputs.semantics == '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
       actions: read

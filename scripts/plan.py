@@ -11,7 +11,7 @@ from lib.package.debian.version import debian
 from lib.media import cfworker, node, npm, release
 from lib.media.depot import configuration as depot_configuration
 from lib.media.release import completion
-from lib.identity.guard import coverage, material, pull, snapshot
+from lib.identity.guard import configuration as guard_configuration, coverage, material, pull, snapshot
 from lib.identity.bind import inventory
 from lib.process import git
 from lib.process.promotion import preflight
@@ -33,7 +33,6 @@ IDENTITY = ("repository", "marker", "commit", "tree")
 CONTEXT = IDENTITY + ("wharf", "run", "attempt")
 TAKEN = IDENTITY + ("wharf", "run", "attempt", "source", "steps", "preparing", "preparation")
 
-
 def declared(source, product):
     union = release.targets(source)
     if PRIMARY["target"] not in union:
@@ -45,7 +44,6 @@ def declared(source, product):
         if name not in executables.built(listed, PRIMARY["target"]):
             raise Refusal(f"{name} is validated or placed on {PRIMARY['target']}, which its targets leave out")
     return listed
-
 
 def binaries(held, bucket, entries):
     identity = {field: held[field] for field in IDENTITY}
@@ -63,7 +61,6 @@ def binaries(held, bucket, entries):
         smoked = {"entry": {"kind": "binary-smoke", "binary": entries[f"bind-{known}"]["key"]}}
         entries[f"smoke-{known}"] = plan.decided(bucket, smoked, (["lib.identity.smoke"], []), entries)
 
-
 def placements(held, bucket, entries):
     listed = executables.declared(held["source"], release.targets(held["source"]))
     binary = executables.placed(held["source"], "deb", listed, plan.product(held))
@@ -80,7 +77,6 @@ def placements(held, bucket, entries):
         verified = {"entry": {"kind": "apk-verify", "apk": entries["apk"]["key"], "binary": bound}}
         entries["verify-apk"] = plan.decided(bucket, verified, operation.VERIFY, entries)
 
-
 def suites(held, bucket, entries):
     source = held["source"]
     if basis.carried(source):
@@ -95,7 +91,6 @@ def suites(held, bucket, entries):
     if cfworker.workers(source):
         entries["cfworker"] = plan.decided(bucket, cfworker.basis(source, RUNNER), (["lib.media.cfworker"], []), entries)
 
-
 def tested(source):
     if release.carried(source) or "targets" not in declaration.release(source):
         return [PRIMARY]
@@ -104,14 +99,12 @@ def tested(source):
         raise Refusal("a library's explicit release.targets must select at least one native test platform")
     return [target for target in BUILD["targets"] if target["target"] in selected]
 
-
 def media(observed, entries):
     for name in MEDIA:
         decision = observed.get(name, {}).get("decision")
         if decision not in ("run", "skip"):
             raise Refusal(f"step {name} reported no decision for this plan to record")
         entries[name] = {"decision": decision, "presence": observed[name].get("presence", "present")}
-
 
 def validation(bucket, entries, scoped=None):
     if f"bind-{BUILD['primary']}" not in entries:
@@ -123,11 +116,9 @@ def validation(bucket, entries, scoped=None):
             entries[name]["decision"] = "skip"
     return staged
 
-
 def reported(text):
     held = json.loads(text or "{}")
     return {name: {field: value for field, value in (step.get("outputs") or {}).items() if field in REPORTED} for name, step in held.items()}
-
 
 def unit(name, signing=True):
     kind, _, target = name.rpartition("-") if "-" in name else (name, "", "")
@@ -144,7 +135,6 @@ def unit(name, signing=True):
     prepared = UNITS["prepare"].get(target, []) + prepared
     return {"name": f"{named} {target}", "action": spec["action"], "target": known["target"], "runner": known["runner"], "prepare": prepared}
 
-
 def units(entries):
     layers = plan.layered(entries)["layers"]
     if len(layers) > UNITS["layers"]:
@@ -154,7 +144,6 @@ def units(entries):
         found = [unit(name, "bind-macos" in entries) for name in (layers[number - 1] if number <= len(layers) else []) if entries[name]["decision"] == "run"]
         held[f"layer-{number}"] = list({item["name"]: item for item in found if item}.values())
     return held
-
 
 def present(entries):
     held = {name: entries[name].get("presence", "present") if name in entries else "none" for name in MEDIA}
@@ -191,23 +180,33 @@ def pulled(identity, offers):
 def attributed(offers, guard):
     if "refused" in offers:
         return {"refused": offers["refused"]}
-    if "sources" not in offers:
-        return None
-    return offers["sources"].get(guard.get("digest"), {"offered": len(offers["sources"])})
+    return None if "sources" not in offers else offers["sources"].get(guard.get("digest"), {"offered": len(offers["sources"])})
 
 
 def storage(bucket):
     return r2.reference(bucket)
 
 
+def standing_context(bucket, held, expected):
+    document = json.loads(bucket.get(plan.standing(held))) if expected is not None and bucket.exists(plan.standing(held)) else None
+    context = document.get("context") if isinstance(document, dict) else None
+    return context if isinstance(context, dict) else {}
+
+
 def standing_material(bucket, held, expected):
-    if expected is None or not bucket.exists(plan.standing(held)):
+    payload = standing_context(bucket, held, expected).get("material")
+    return payload if isinstance(payload, dict) and payload.get("snapshot") == canonical.digest(plan.combination(expected)) else None
+
+
+def standing_configuration(bucket, held, expected):
+    context = standing_context(bucket, held, expected)
+    snapshot_held = context.get("snapshot")
+    if "configuration" not in context or not isinstance(snapshot_held, dict) or plan.combination(snapshot_held) != plan.combination(expected):
         return None
-    document = json.loads(bucket.get(plan.standing(held)))
-    payload = document.get("context", {}).get("material") if isinstance(document, dict) else None
-    if not isinstance(payload, dict) or payload.get("snapshot") != canonical.digest(plan.combination(expected)):
-        return None
-    return payload
+    pinned = guard_configuration.checked(context["configuration"])
+    if pinned["generation"] != expected.get("controls", {}).get("authority", {}).get("depot"):
+        raise Refusal("standing plan pinned configuration differs from the reserved snapshot authority")
+    return pinned
 
 
 def record(held):
@@ -227,8 +226,8 @@ def record(held):
     if completed is not None:
         context, entries = completed
         recorded = completion.recorded(bucket, context, entries)
-        return dict(recorded, storage=storage(bucket), decided=emit(entries, held["attempt"], context["snapshot"]), entry={name: entry["decision"] for name, entry in entries.items()})
-    request = snapshot.Request(Path(held["source"]), identity, toolchain.versions(), expected, destination=snapshot.destination(held["source"]), recall=lambda observed: plan.recall(bucket, observed, recalled), pull=lambda: pulled(identity, offers), captured=captured, material=material.restorer(standing_material(bucket, held, expected)))
+        return dict(recorded, storage=storage(bucket), decided=emit(entries, held["attempt"], context["snapshot"], context.get("configuration")), entry={name: entry["decision"] for name, entry in entries.items()})
+    request = snapshot.Request(Path(held["source"]), identity, toolchain.versions(), expected, destination=snapshot.destination(held["source"]), recall=lambda observed: plan.recall(bucket, observed, recalled), pull=lambda: pulled(identity, offers), configuration=standing_configuration(bucket, held, expected), captured=captured, material=material.restorer(standing_material(bucket, held, expected)))
     with snapshot.prepared(request) as (root, verified, confirm):
         plan.matching(bucket, held, verified)
         suite = trial.capture(root, identity)
