@@ -159,6 +159,49 @@ class ExecutionAndPlan(unittest.TestCase):
         self.expected = {"schema": "wharf.release.snapshot/v1", "source": identity, "head": "d" * 40, "tree": "e" * 40, "packages": [], "controls": {"authority": {"producer": f"{PLUMB_VERSION}@{COMMIT}", "depot": self.pinned["generation"]}}, "domain": DOMAIN, "guard": {}}
         self.document = {"context": dict(self.held, **identity, attempt="1", snapshot=self.expected, configuration=self.pinned)}
 
+    def test_reserved_replay_recovers_configuration_only_from_matching_standing_snapshot(self):
+        bucket = Memory()
+        standing = plan.plan.standing(self.held)
+        bucket.put(standing, canonical.encode(self.document))
+        self.assertEqual(plan.standing_configuration(bucket, self.held, self.expected), self.pinned)
+        changed = dict(self.expected, tree="f" * 40)
+        self.assertIsNone(plan.standing_configuration(bucket, self.held, changed))
+        self.assertIsNone(plan.standing_configuration(bucket, self.held, None))
+        self.assertIsNone(plan.standing_configuration(Memory(), self.held, self.expected))
+        legacy = {"context": {key: value for key, value in self.document["context"].items() if key != "configuration"}}
+        bucket.put(standing, canonical.encode(legacy))
+        self.assertIsNone(plan.standing_configuration(bucket, self.held, self.expected))
+        other, _, _ = make_pinned("v0.91.0", b"level = 2\n")
+        for bad in ({}, other):
+            bucket.put(standing, canonical.encode({"context": dict(self.document["context"], configuration=bad)}))
+            with self.subTest(bad=bad), self.assertRaises(Refusal):
+                plan.standing_configuration(bucket, self.held, self.expected)
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            (root / "plumb.toml").write_text("[release]\n")
+            replay_bucket = Memory()
+            held = dict(repository="PerishLab/demo", marker="v1.2.3", commit="a" * 40, tree="b" * 40, wharf="c" * 40, run="8", attempt="1", source=directory, steps=json.dumps({name: {"outputs": {"decision": "skip", "presence": "none"}} for name in plan.MEDIA}))
+            identity = {name: held[name] for name in plan.IDENTITY}
+            verified = dict(schema="wharf.release.snapshot/v1", source=identity, head="d" * 40, tree=held["tree"], packages=[], controls={"authority": {"producer": f"{PLUMB_VERSION}@{COMMIT}", "depot": self.pinned["generation"]}}, domain=DOMAIN, guard={})
+            prior = {"context": dict(held, run="7", snapshot=verified, configuration=self.pinned)}
+            plan.plan.remember(replay_bucket, prior["context"])
+            plan.plan.reserve(replay_bucket, prior)
+            replay_bucket.put(plan.plan.standing(held), canonical.encode(prior))
+            seen = []
+
+            @contextmanager
+            def prepared(request):
+                seen.append(request.configuration)
+                request.captured["configuration"] = request.configuration
+                yield root, verified, lambda: None
+
+            for target, name, value in ((plan.snapshot, "prepared", prepared), (plan.toolchain, "versions", lambda: DOMAIN), (plan.r2, "configured", lambda: replay_bucket), (plan.basis, "carried", lambda source: False), (plan.trial, "capture", lambda source, identity: None), (plan.node, "carried", lambda source: False), (plan.cfworker, "workers", lambda source: []), (plan.preflight, "planning", lambda *args: None), (plan.material, "capture", lambda source, verified: {"schema": "wharf.release.material/v1", "snapshot": "0" * 64, "files": []})):
+                stack.enter_context(mock.patch.object(target, name, value))
+            stack.enter_context(mock.patch.object(plan.parameters, "answer"))
+            result = plan.record(held)
+            self.assertEqual(seen, [self.pinned])
+            self.assertEqual(result["decided"]["configuration"], canonical.encode(self.pinned).decode())
+
     def test_execution_passes_pinned_configuration_in_perform_and_admit_and_enforces_env_match(self):
         seen = []
         bucket = Memory()
