@@ -701,6 +701,7 @@ jobs:
       release: ${{ steps.release.outputs.decision }}
       channel: ${{ steps.channel.outputs.decision }}
       cargo: ${{ steps.cargo.outputs.decision }}
+      simplex: ${{ steps.simplex.outputs.decision }}
       planned: ${{ steps.plan.outputs.planned }}
       plan-reference: ${{ steps.plan.outputs.plan-reference }}
       presence: ${{ steps.plan.outputs.presence }}
@@ -843,6 +844,17 @@ jobs:
           WHARF_COMMIT: ${{ steps.source.outputs.commit }}
           WHARF_TREE: ${{ steps.source.outputs.tree }}
         run: python3 -B -m scripts.media cargo-plan
+
+      - name: "[decide] simplex"
+        if: ${{ !inputs.prepare }}
+        id: simplex
+        env:
+          WHARF_SOURCE: ../product
+          WHARF_REPOSITORY: ${{ inputs.repository }}
+          WHARF_MARKER: ${{ inputs.marker }}
+          WHARF_COMMIT: ${{ steps.source.outputs.commit }}
+          WHARF_TREE: ${{ steps.source.outputs.tree }}
+        run: python3 -B -m scripts.media simplex-plan
 
       - name: "[prepare] qualification reader"
         if: inputs.prepare
@@ -1415,7 +1427,7 @@ jobs:
         run: python3 -B -m scripts.ship release
   channel:
     name: "[point] channel"
-    needs: [plan, layer-1, layer-2, layer-3, layer-4, npm, oci, chart, cargo, cfworker, release]
+    needs: [plan, layer-1, layer-2, layer-3, layer-4, npm, oci, chart, cargo, simplex, cfworker, release]
     if: ${{ (always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'run' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !inputs.prepare) && inputs.semantics == '' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -1560,9 +1572,59 @@ jobs:
           WHARF_DOMAIN: ${{ needs.plan.outputs.domain }}
           WHARF_CONFIGURATION: ${{ needs.plan.outputs.configuration }}
         run: python3 -B -m scripts.media cargo-publish
+  simplex:
+    name: "[publish] simplex"
+    needs: [plan, layer-1, layer-2, layer-3, layer-4, promotion-prepare]
+    if: ${{ (always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.simplex == 'run' && !contains(format('{0} {1} {2} {3}', needs.layer-1.result, needs.layer-2.result, needs.layer-3.result, needs.layer-4.result), 'failure') && !contains(format('{0} {1} {2} {3}', needs.layer-1.result, needs.layer-2.result, needs.layer-3.result, needs.layer-4.result), 'cancelled') && !inputs.prepare) && inputs.semantics == '' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      snapshot: ${{ steps.published.outputs.snapshot }}
+    steps:
+      - name: "[checkout] wharf"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: wharf
+          persist-credentials: false
+
+      - name: "[checkout] product"
+        uses: ./wharf/.github/actions/product
+        with:
+          repository: ${{ inputs.repository }}
+          marker: ${{ inputs.marker }}
+          client-id: ${{ vars.WHARF_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WHARF_APP_PRIVATE_KEY }}
+
+      - name: "[prepare] machine"
+        uses: ./wharf/.github/actions/prepare
+        with:
+          prepare: snapshot rust node pnpm
+          node: ${{ needs.plan.outputs.node }}
+          pnpm: ${{ needs.plan.outputs.pnpm }}
+          rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}
+
+      - name: "[publish] simplex"
+        id: published
+        env:
+          WHARF_R2_SECRET_ACCESS_KEY: ${{ secrets.WHARF_R2_SECRET_ACCESS_KEY }}
+          WHARF_R2_ACCESS_KEY_ID: ${{ secrets.WHARF_R2_ACCESS_KEY_ID }}
+          WHARF_PACKAGES_TOKEN: ${{ secrets.PERISHLAB_PACKAGES_READ }}
+          WHARF_PLANNED: ${{ needs.plan.outputs.planned }}
+          WHARF_ATTEMPT: ${{ github.run_attempt }}
+          WHARF_RUN: ${{ github.run_id }}
+          WHARF_WHARF: ${{ github.sha }}
+          WHARF_SOURCE: ../product
+          WHARF_REPOSITORY: ${{ inputs.repository }}
+          WHARF_MARKER: ${{ inputs.marker }}
+          WHARF_COMMIT: ${{ needs.plan.outputs.commit }}
+          WHARF_TREE: ${{ needs.plan.outputs.tree }}
+          WHARF_SIMPLEX_ACCESS_KEY_ID: ${{ secrets.WHARF_SIMPLEX_ACCESS_KEY_ID }}
+          WHARF_SIMPLEX_SECRET_ACCESS_KEY: ${{ secrets.WHARF_SIMPLEX_SECRET_ACCESS_KEY }}
+          WHARF_DOMAIN: ${{ needs.plan.outputs.domain }}
+          WHARF_CONFIGURATION: ${{ needs.plan.outputs.configuration }}
+        run: python3 -B -m scripts.media simplex-publish
   distribution:
     name: "[record] distribution"
-    needs: [plan, layer-1, layer-2, layer-3, layer-4, npm, oci, chart, release, channel, cfworker, cargo]
+    needs: [plan, layer-1, layer-2, layer-3, layer-4, npm, oci, chart, release, channel, cfworker, cargo, simplex]
     if: ${{ (always() && needs.plan.result == 'success' && !inputs.prepare) && inputs.semantics == '' }}
     runs-on: ubuntu-24.04
     outputs:
@@ -1594,7 +1656,7 @@ jobs:
 
   prepared:
     name: "[read] prepared plan"
-    needs: [request, plan, layer-1, layer-2, layer-3, layer-4, promotion-prepare, npm, oci, chart, release, channel, cfworker, cargo, distribution, build-proof, native-proof, windtun-prepare, windtun-issue]
+    needs: [request, plan, layer-1, layer-2, layer-3, layer-4, promotion-prepare, npm, oci, chart, release, channel, cfworker, cargo, simplex, distribution, build-proof, native-proof, windtun-prepare, windtun-issue]
     if: ${{ (always() && !cancelled() && inputs.prepare && needs.request.result == 'success' && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')) && inputs.semantics == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20

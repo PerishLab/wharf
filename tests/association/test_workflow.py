@@ -41,7 +41,7 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("WHARF_APP_PRIVATE_KEY", source)
 
     def test_observers_do_not_activate_publication_gates(self):
-        for name in ("release", "cargo", "npm", "oci", "chart", "cfworker", "channel"):
+        for name in ("release", "cargo", "simplex", "npm", "oci", "chart", "cfworker", "channel"):
             source = jobs()[name]
             dependencies = next(line for line in source.splitlines() if line.startswith("    needs:"))
             with self.subTest(job=name):
@@ -95,7 +95,7 @@ class Workflow(unittest.TestCase):
         selected = {"prepare": False, "candidate": False, "proof": True, "run": "7", "reference": "", "repository": "PerishLab/plumb", "marker": "v1.2.3-rc.1"}
         for name in ("build-proof", "native-proof"):
             self.assertTrue(condition(document[name], selected, outcomes))
-        for name in ("plan", "release", "cargo", "npm", "oci", "chart", "cfworker", "channel", "distribution", "windtun-prepare", "windtun-issue"):
+        for name in ("plan", "release", "cargo", "simplex", "npm", "oci", "chart", "cfworker", "channel", "distribution", "windtun-prepare", "windtun-issue"):
             with self.subTest(job=name):
                 self.assertFalse(condition(document[name], selected, outcomes))
         selected["reference"] = "v1.2.3-rc.1"

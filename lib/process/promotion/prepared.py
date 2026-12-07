@@ -13,7 +13,7 @@ from lib.store import plan, r2, workload
 SCHEMA = "wharf.ship.prepared/v1"
 MATERIAL = "wharf.ship.prepared.material/v1"
 BUILD = resources.read_json("build/config.json")
-FORBIDDEN = {"[record] distribution", "[prove] published binary", "[prove] native binary", "[windtun] prepare attempt", "[windtun] issue qualification", "[windtun] prepare promotion", "[windtun] published artifacts", "[publish] npm", "[publish] oci", "[publish] chart", "[publish] binaries", "[publish] cargo", "[point] channel", "[deploy] cfworker"}
+FORBIDDEN = {"[record] distribution", "[prove] published binary", "[prove] native binary", "[windtun] prepare attempt", "[windtun] issue qualification", "[windtun] prepare promotion", "[windtun] published artifacts", "[publish] npm", "[publish] oci", "[publish] chart", "[publish] binaries", "[publish] cargo", "[publish] simplex", "[point] channel", "[deploy] cfworker"}
 
 
 def code():
@@ -51,7 +51,8 @@ def complete(bucket, document, source):
     model = chain.frozen(document, source)
     selected = [item for item in BUILD["targets"] if item["target"] in model["targets"]]
     require(selected and model["targets"], "preparation has no declared binary targets")
-    expected = {prefix + item["name"] for item in selected for prefix in ("binary-", "dependencies-", "bind-", "smoke-")} | {"validate"}
+    prefixes = ("simplex-", "bind-", "smoke-") if any(name.startswith("simplex-") for name in document["entries"]) else ("binary-", "dependencies-", "bind-", "smoke-")
+    expected = {prefix + item["name"] for item in selected for prefix in prefixes} | {"validate"}
     require(set(document["entries"]) == expected, "preparation plan has missing or non-preparation entries")
     results = {}
     for target in selected:

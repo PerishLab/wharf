@@ -185,6 +185,20 @@ class Record(unittest.TestCase):
             self.record(held)
         self.assertEqual(self.bucket.writes, [])
 
+    def test_simplex_medium_is_recorded_only_when_declared_or_active(self):
+        held = needs()
+        self.record(held)
+        self.assertNotIn("simplex", self.standing()["media"])
+        simplex_held = needs()
+        simplex_held["plan"]["outputs"]["simplex"] = "run"
+        simplex_held["plan"]["outputs"]["presence"] = json.dumps(dict(PRESENCE, simplex="present"))
+        simplex_held["simplex"] = {"result": "success", "outputs": {"snapshot": json.dumps(SNAPSHOT)}}
+        self.bucket = Memory()
+        self.record(simplex_held)
+        standing = self.standing()
+        self.assertEqual(standing["media"]["simplex"], "published")
+        self.assertEqual(standing["resolution"]["simplex"], SNAPSHOT)
+
 
 class Publication(unittest.TestCase):
     def setUp(self):

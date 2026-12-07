@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from tests.promotion.test_workflow import jobs
 
-WRITERS = {"npm", "oci", "chart", "release", "channel", "cfworker", "cargo", "distribution", "build-proof", "native-proof", "windtun-prepare", "windtun-issue"}
+WRITERS = {"npm", "oci", "chart", "release", "channel", "cfworker", "cargo", "simplex", "distribution", "build-proof", "native-proof", "windtun-prepare", "windtun-issue"}
 
 
 def condition(source, selected, outcomes):
