@@ -10,5 +10,11 @@
   },
   "oci": {
     "host": "ghcr.io"
+  },
+  "simplex": {
+    "perish": {
+      "origin": "https://simplex.perish.uk/",
+      "bucket": "perish-simplex"
+    }
   }
 }

@@ -10,6 +10,7 @@ from lib.content import executables, resources
 from lib.identity import bind
 from lib.identity.guard import execution
 from lib.media import chart, node, npm, oci, release
+from lib.package.simplex import publish as simplex_publish_media
 from lib.refusal import Refusal
 from lib.process import git, run, stream
 from lib.store import plan, r2, workload
@@ -153,6 +154,16 @@ def cargo_publish(held):
         return publish.publish(source, bound["version"], publish.Tools(run=stream, confirm=lambda: execution.ready(held)))
 
 
+def simplex_plan(held):
+    pending = simplex_publish_media.proven(held["source"], held["marker"])
+    parameters.answer({"existing": "true" if any(item["published"] for item in pending) else "false"})
+    return decided(all(item["published"] for item in pending), {"lemmas": pending}, bool(pending))
+
+
+def simplex_publish(held):
+    return simplex_publish_media.publish(held["source"], held["marker"], simplex_publish_media.Tools(stream=stream, confirm=lambda: execution.ready(held)))
+
+
 ACTIONS = {
     "engines": (engines, ["source"]),
     "npm-plan": (npm_plan, ["source", "marker"]),
@@ -164,6 +175,8 @@ ACTIONS = {
     "chart-publish": (chart_publish, ["source", *PLANNED]),
     "cargo-plan": (cargo_plan, ["source", *RELEASE]),
     "cargo-publish": (cargo_publish, ["source", "commit", "tree", *PLANNED]),
+    "simplex-plan": (simplex_plan, ["source", *RELEASE]),
+    "simplex-publish": (simplex_publish, ["source", "commit", "tree", *PLANNED]),
 }
 
 

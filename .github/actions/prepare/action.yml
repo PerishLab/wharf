@@ -23,9 +23,9 @@ runs:
       if: contains(inputs.prepare, 'snapshot') && runner.os != 'Windows'
       shell: bash
       run: |
-        for product in plumb ectropy; do
+        for product in plumb ectropy simplex; do
           curl -fsSL "https://releases.$product.perish.uk/manage.sh" -o "$RUNNER_TEMP/manage-$product.sh"
-          env PLUMB_CHANNEL=stable PLUMB_VERSION= ECTROPY_CHANNEL=stable ECTROPY_VERSION= sh "$RUNNER_TEMP/manage-$product.sh" install
+          env PLUMB_CHANNEL=stable PLUMB_VERSION= ECTROPY_CHANNEL=stable ECTROPY_VERSION= SIMPLEX_CHANNEL=stable SIMPLEX_VERSION= sh "$RUNNER_TEMP/manage-$product.sh" install
         done
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
@@ -55,7 +55,7 @@ runs:
       if: contains(inputs.prepare, 'snapshot') && runner.os == 'Windows'
       shell: pwsh
       run: |
-        foreach ($product in @('plumb', 'ectropy')) {
+        foreach ($product in @('plumb', 'ectropy', 'simplex')) {
           $manager = Join-Path $env:RUNNER_TEMP "manage-$product.ps1"
           Invoke-WebRequest "https://releases.$product.perish.uk/manage.ps1" -OutFile $manager
           & $manager install --channel stable

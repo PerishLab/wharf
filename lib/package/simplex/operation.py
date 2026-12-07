@@ -14,6 +14,10 @@ CONTEXT = ("repository", "marker", "wharf", "run", "attempt")
 
 
 def carried(source):
+    return basis.carried(source) and release.carried(source)
+
+
+def validate(source):
     return basis.carried(source)
 
 

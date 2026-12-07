@@ -40,7 +40,7 @@ class Workflow(unittest.TestCase):
     def test_each_publisher_waits_but_only_original_build_results_control_admission(self):
         document = jobs()
         expression = "format('{0} {1} {2} {3}', needs.layer-1.result, needs.layer-2.result, needs.layer-3.result, needs.layer-4.result)"
-        for job in ['npm', 'oci', 'chart', 'release', 'cfworker', 'cargo']:
+        for job in ['npm', 'oci', 'chart', 'release', 'cfworker', 'cargo', 'simplex']:
             source = document[job]
             with self.subTest(job=job):
                 self.assertIn('needs: [plan, layer-1, layer-2, layer-3, layer-4, promotion-prepare]', source)
@@ -77,14 +77,14 @@ class Workflow(unittest.TestCase):
 
     def test_whole_workflow_cancellation_stops_preparation_and_all_writers(self):
         document = jobs()
-        for name in ['promotion-prepare', 'npm', 'oci', 'chart', 'release', 'cfworker', 'cargo', 'channel']:
+        for name in ['promotion-prepare', 'npm', 'oci', 'chart', 'release', 'cfworker', 'cargo', 'simplex', 'channel']:
             condition = next(line for line in document[name].splitlines() if line.startswith('    if:'))
             self.assertIn('always() && !cancelled()', condition)
 
     def test_plan_exposes_configuration_and_passes_it_to_all_downstream_build_and_publish_jobs(self):
         document = jobs()
         self.assertIn('configuration: ${{ steps.plan.outputs.configuration }}', document['plan'])
-        for name in ['layer-1', 'layer-2', 'layer-3', 'layer-4', 'npm', 'oci', 'chart', 'release', 'cfworker', 'cargo']:
+        for name in ['layer-1', 'layer-2', 'layer-3', 'layer-4', 'npm', 'oci', 'chart', 'release', 'cfworker', 'cargo', 'simplex']:
             with self.subTest(job=name):
                 self.assertIn('WHARF_CONFIGURATION: ${{ needs.plan.outputs.configuration }}', document[name])
 

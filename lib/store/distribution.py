@@ -5,7 +5,7 @@ from lib.refusal import Refusal
 from lib.store import plan
 
 MEDIA = {"binaries": "release", "npm": "npm", "oci": "oci", "chart": "chart", "cargo": "cargo", "cfworker": "cfworker", "channel": "channel"}
-DONE = {"binaries": "published", "npm": "published", "oci": "published", "chart": "published", "cargo": "published", "cfworker": "deployed", "channel": "pointed"}
+DONE = {"binaries": "published", "npm": "published", "oci": "published", "chart": "published", "cargo": "published", "simplex": "published", "cfworker": "deployed", "channel": "pointed"}
 FAILED = {"failure": "failed", "cancelled": "cancelled", "skipped": "unreached"}
 KNOWN = {"present", "none", "overtaken"}
 SETTLED = {"success", "skipped"}
@@ -25,14 +25,23 @@ def status(name, decided, result):
     return FAILED.get(result, "absent")
 
 
+def active_media(decided, presence, needs):
+    items = dict(MEDIA)
+    simplex_result = needs.get("simplex", {}).get("result")
+    if presence.get("simplex") == "present" or decided.get("simplex") == "run" or simplex_result not in (None, "skipped"):
+        items["simplex"] = "simplex"
+    return items
+
+
 def observed(context, needs):
     decided = needs.get("plan", {}).get("outputs", {})
     presence = json.loads(decided.get("presence") or "{}")
-    media = {name: status(name, (decided.get(job, "skip"), presence.get(job, "skipped")), needs.get(job, {}).get("result")) for name, job in MEDIA.items()}
+    selected = active_media(decided, presence, needs)
+    media = {name: status(name, (decided.get(job, "skip"), presence.get(job, "skipped")), needs.get(job, {}).get("result")) for name, job in selected.items()}
     state = "complete" if needs and all(need.get("result") in SETTLED for need in needs.values()) else "incomplete"
     attempt = {"run": context["run"], "attempt": context["attempt"], "wharf": context["wharf"]}
     resolution = {}
-    for name, job in MEDIA.items():
+    for name, job in selected.items():
         if name == "channel" or needs.get(job, {}).get("result") != "success":
             continue
         reported = needs.get(job, {}).get("outputs", {}).get("snapshot")
@@ -74,7 +83,8 @@ def merged(standing, fresh):
         raise Refusal(f"{location(fresh['marker'])} records {standing['commit']}, this run distributes {fresh['commit']}; a marker never moves")
     if standing.get("trial") != fresh.get("trial"):
         raise Refusal("one immutable marker carries different Seatrial declarations")
-    media = {name: standing["media"].get(name) if final(standing["media"].get(name)) else held for name, held in fresh["media"].items()}
+    keys = list(dict.fromkeys(list(fresh["media"]) + ([key for key in ("simplex",) if key in standing["media"]])))
+    media = {name: standing["media"].get(name) if final(standing["media"].get(name)) else fresh["media"].get(name, standing["media"].get(name)) for name in keys}
     completed = standing["completed"] or fresh["completed"]
     resolution = dict(fresh.get("resolution", {}))
     for name, record in standing.get("resolution", {}).items():

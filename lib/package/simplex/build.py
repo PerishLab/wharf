@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lib.identity import pe
-from lib.package.simplex import seed
+from lib.package.simplex import lemma, seed
 from lib.package.simplex.spec import TARGETS
 from lib.process import stream
 from lib.refusal import Refusal
@@ -74,6 +74,8 @@ def build(request, spec, tools=Tools()):
         root = Path(scratch)
         workspace = root / "source"
         shutil.copytree(Path(request.source), workspace, symlinks=False, ignore=shutil.ignore_patterns(".git"))
+        lemma.hydrate(workspace, root / "home")
+        env = dict(env, SIMPLEX_HOME=str(root / "home"))
         driver, driver_facts = tools.acquire(spec["seed"], request.target, root / "seed")
         stage1 = root / "stage1"
         if spec["bootstrap"]:

@@ -13,6 +13,7 @@ from lib.content.static import evidence
 from lib.identity.guard import configuration, mismatch, replay
 from lib.identity.guard.mismatch import object_id
 from lib.media import release
+from lib.package.simplex import lemma as simplex_lemma
 from lib.refusal import Refusal
 
 REGISTRIES = resources.read_json("registries.json")["npm"]
@@ -38,7 +39,7 @@ def environment(home, domain):
     for name in ("NPM_CONFIG_IGNORE_SCRIPTS", "NPM_CONFIG_IGNORE_PNPMFILE"):
         env.pop(name)
     env.update({
-        "USERPROFILE": str(home), "PLUMB_HOME": str(Path(home) / ".plumb"),
+        "USERPROFILE": str(home), "PLUMB_HOME": str(Path(home) / ".plumb"), "SIMPLEX_HOME": str(Path(home) / ".simplex"),
         "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
         "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")),
         "RUSTUP_TOOLCHAIN": domain["rust.version"],
@@ -284,6 +285,8 @@ def prepared(request, inspect=evidence.inspect):
             rust(source, (tools, env, path), inspect)
             if tools["rustc"]["version"].split()[1] != domain["rust.version"]:
                 raise Refusal("release snapshot requires prepared domain Rust")
+        if "simplex.toml" in paths:
+            simplex_lemma.hydrate(root, home / ".simplex")
         system(held)
         clean(held)
         world = controls(held)

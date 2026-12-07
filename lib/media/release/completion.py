@@ -15,7 +15,7 @@ from lib.refusal import Refusal
 from lib.store import distribution, plan, workload
 
 SCHEMA = "wharf.release.completion/v1"
-MEDIA = ("npm", "oci", "chart", "cargo", "release", "channel")
+MEDIA = ("npm", "oci", "chart", "cargo", "simplex", "release", "channel")
 IDENTITY = ("repository", "marker", "commit", "tree")
 CONTEXT = IDENTITY + ("wharf", "run", "attempt")
 UNITS = resources.read_json("units.json")["units"]
@@ -30,7 +30,7 @@ def scope(source, identity):
     document = tomllib.loads((Path(source) / "plumb.toml").read_text())
     held = declaration.release(source)
     require(release.carried(source) and marker.channel(identity["marker"]) == "stable", "only stable binary products are supported")
-    require(not any(name in held for name in ("npm", "oci", "chart", "cargo", "cfworker", "deb")), "additional publication media require separate recovery")
+    require(not any(name in held for name in ("npm", "oci", "chart", "cargo", "cfworker", "deb")) and not held.get("simplex", {}).get("lemmas"), "additional publication media require separate recovery")
     require("windtun" not in document and "seatrial" not in document.get("guard", {}), "Windtun products require separate recovery")
     require(git(source, "rev-parse", "HEAD") == identity["commit"] and git(source, "rev-parse", "HEAD^{tree}") == identity["tree"], "checkout source differs")
     require(not git(source, "status", "--porcelain", "--untracked-files=all"), "checkout is dirty")
@@ -120,7 +120,7 @@ def prepare(held, bucket, expected):
         return None
     document = tomllib.loads((Path(held["source"]) / "plumb.toml").read_text())
     table = document.get("release", {})
-    if not table.get("binaries") or any(name in table for name in ("npm", "oci", "chart", "cargo", "cfworker", "deb")) or "windtun" in document or "seatrial" in document.get("guard", {}):
+    if not table.get("binaries") or any(name in table for name in ("npm", "oci", "chart", "cargo", "cfworker", "deb")) or table.get("simplex", {}).get("lemmas") or "windtun" in document or "seatrial" in document.get("guard", {}):
         return None
     if not release.published(placed, release.fetch):
         return None

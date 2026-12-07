@@ -28,7 +28,7 @@ PRIMARY = next(target for target in BUILD["targets"] if target["name"] == BUILD[
 CARGO = (["lib.cargo.basis", "lib.cargo.build"], ["build/config.json", "identity/format.json"])
 SINGLE = ("cfworker",)
 REPORTED = ("key", "decision", "presence", "existing")
-MEDIA = ("npm", "oci", "chart", "cargo", "release", "channel")
+MEDIA = ("npm", "oci", "chart", "cargo", "simplex", "release", "channel")
 IDENTITY = ("repository", "marker", "commit", "tree")
 CONTEXT = IDENTITY + ("wharf", "run", "attempt")
 TAKEN = IDENTITY + ("wharf", "run", "attempt", "source", "steps", "preparing", "preparation")
@@ -235,6 +235,7 @@ def record(held):
         scoped = dict(held, source=root, snapshot=verified)
         entries = {}
         observed = reported(held["steps"])
+        simplex_operation.validate(root)
         if release.carried(root):
             binaries(scoped, bucket, entries)
             if not preparing:

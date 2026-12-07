@@ -6,7 +6,7 @@ from lib.refusal import Conflict, Refusal
 from lib.store import workload
 
 SCHEMA = 1
-PUBLISHED = ("npm", "oci", "chart", "cargo", "release", "channel", "cfworker")
+PUBLISHED = ("npm", "oci", "chart", "cargo", "simplex", "release", "channel", "cfworker")
 NAMED = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 REMEMBERED = {"snapshot", "run", "attempt"}
