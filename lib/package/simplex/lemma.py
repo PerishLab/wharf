@@ -13,7 +13,7 @@ SEAL_SCHEMA = "simplex.seal/v1"
 LEMMA_SCHEMA = "simplex.lemma/v1"
 WORKSPACE_SCHEMA = "simplex.workspace/v1"
 COORDINATE_KEYS = ("scope", "name", "version", "channel")
-SEAL_KEYS = frozenset({"schema", *COORDINATE_KEYS, "source", "api", "abi", "dependencies"})
+SEAL_KEYS = frozenset({"schema", *COORDINATE_KEYS, "source", "api", "abi", "dependencies", "contract"})
 LOCKED_KEYS = frozenset({"alias", *COORDINATE_KEYS, "source", "api", "abi"})
 VERSION_LINE = re.compile(r'^(\s*version\s*=\s*)"[^"]*"(\s*)$')
 CHANNEL_LINE = re.compile(r'^(\s*channel\s*=\s*)"[^"]*"(\s*)$')
@@ -58,6 +58,18 @@ def parse_locked(rows):
     return locked
 
 
+def verify_contract(doc):
+    contract = doc["contract"]
+    if not isinstance(contract, dict) or set(contract) != {"surface", "layout"}:
+        raise Refusal("invalid simplex.seal/v1 contract fields")
+    for field, target, domain in (("surface", "api", b"simplex.semantic/v1\n"), ("layout", "abi", b"simplex.layout/v1\n")):
+        text = contract[field]
+        if not isinstance(text, str) or len(text) % 64 or not re.fullmatch("[0-9a-f]*", text):
+            raise Refusal(f"invalid simplex.seal/v1 contract {field}")
+        if hashlib.sha256(domain + bytes.fromhex(text)).hexdigest() != doc[target]:
+            raise Refusal(f"simplex.seal/v1 contract {field} digest mismatch")
+
+
 def parse_seal(raw, expected=None):
     body = raw.encode("utf-8") if isinstance(raw, str) else raw
     if not isinstance(body, (bytes, bytearray)) or len(body) > 1048576:
@@ -71,6 +83,8 @@ def parse_seal(raw, expected=None):
     coord = valid_coordinate(doc, "simplex.seal/v1")
     if not all(valid_digest(doc.get(key)) for key in ("source", "api", "abi")):
         raise Refusal("simplex.seal/v1 digests must be 64 lowercase hex characters")
+    if "contract" in doc:
+        verify_contract(doc)
     if expected is not None and coord != expected:
         raise Refusal(f"simplex.seal/v1 coordinate {prefix(coord)} differs from expected {prefix(expected)}")
     return {"coordinate": coord, "source": doc["source"], "api": doc["api"], "abi": doc["abi"], "dependencies": parse_locked(doc.get("dependencies", []))}

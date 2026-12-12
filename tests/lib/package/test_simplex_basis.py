@@ -167,6 +167,27 @@ class SimplexBasisTests(unittest.TestCase):
             with self.assertRaisesRegex(Refusal, "dirty or untracked"):
                 basis.resolve(root, ["simplex"], TARGETS[0], "ubuntu-24.04")
 
+    def test_semantic_seal(self):
+        surface = bytes.fromhex(DIGEST_A + DIGEST_B)
+        api = hashlib.sha256(b"simplex.semantic/v1\n" + surface).hexdigest()
+        abi = hashlib.sha256(b"simplex.layout/v1\n").hexdigest()
+        old = f'''schema = "simplex.seal/v1"
+scope = "perish"
+name = "base"
+version = "0.1.0"
+channel = "stable"
+source = "{DIGEST_C}"
+api = "{api}"
+abi = "{abi}"
+'''
+        contract = f'[contract]\nsurface = "{surface.hex()}"\nlayout = ""\n'
+        self.assertEqual(lemma.parse_seal(old), lemma.parse_seal(old + contract))
+        for invalid in (contract.replace(DIGEST_A, DIGEST_C), contract.replace('""', f'"{DIGEST_B}"'),
+                        contract.replace(DIGEST_A, "01"), contract.replace(DIGEST_A, "x" * 64),
+                        contract + "extra = 1", "[contract]", "contract = 1", "extra = 1"):
+            with self.subTest(invalid=invalid), self.assertRaises(Refusal):
+                lemma.parse_seal(old + invalid)
+
     def test_pure_lemma_and_hybrid_declarations(self):
         pure_toml = '[identity]\nns = "wenzi"\n[release]\nauthority = "https://releases.wenzi.perish.uk"\n[release.simplex]\nregistry = "perish"\nlemmas = ["wenzi"]\n'
         with tempfile.TemporaryDirectory() as scratch:
