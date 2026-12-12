@@ -109,6 +109,17 @@ Wharf 独占以下分发路径与核心对象的生产、验证与记账：
   - GitHub Actions 原生运行/作业/步骤与 `WHARF_APP_*`、`WHARF_FOLLOW_*`、`WHARF_LANE_*` 受托配置；
   - R2 私有存储（`workload/<ver>/<key>/`、`plan/...`、`verified/...`、`perish-wharf-yard`、`lane/v1/...`）与公开权威（`v1/releases/<channel>/<marker>/{seal,distribution}.json`、`v1/channels/<channel>.json`、`v1/objects/sha256/...`、`v1/apk/channels/...`、`https://cargo.perish.uk/`、Depot `channels/<channel>/scenes/latest.json`、`lane/v1/evidence/<digest>.json`）。
 
+### 本地 Simplex 引理包核验
+
+首次 RC 前可在 Wharf 根目录独立检查同一目录里的 `source.tar` 与 `seal.toml`。把 `PARCEL` 指向本地组包所得的坐标目录，显式传入预期坐标。例如，在隔离 Simplex 工作区中用 `simplex publish lemmas/keel --home "$STORE"` 生成本地文件后，回到 Wharf 根目录执行以下命令。
+
+```sh
+PARCEL="$STORE/store/perish/keel/0.34.0/stable"
+python3 -B -m scripts.selfcheck simplex-parcel --reference perish/keel/0.34.0/stable --source "$PARCEL"
+```
+
+此入口与发行流程共用引理印章解析、坐标核对及源码归档摘要检查。它只读本地文件，无需发布凭据，不访问注册表，不生成标记。标准输出为 `wharf.simplex-parcel/v1` JSON，退出 0 且 `ok=true` 表示通过。拒绝时退出 2，`stage` 和 `detail` 指出失败位置与原因。`source`、`seal` 是实际读取的两份文件的 SHA-256，未读取的文件不提供摘要。`tool` 是核验模块和参数解析模块导入闭包及相关资源的摘要。结果不授予发布或晋级资格。无参数的仓库自检仍按原约定执行。
+
 ## Verification
 
 本地唯一门禁为 `.githooks/pre-commit`（通过 `git config core.hooksPath .githooks` 启用），提交前须确定性通过：

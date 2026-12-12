@@ -7,8 +7,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from lib.package.simplex import basis, lemma, seed
-from lib.package.simplex.spec import REGISTRIES, declared, regular
+from lib.package.simplex import basis, lemma, parcel, seed
+from lib.package.simplex.spec import REGISTRIES, declared
 from lib.process import stream
 from lib.refusal import Conflict, Refusal
 from lib.store import r2
@@ -101,12 +101,7 @@ def verify_readback(origin, key, expected):
 
 
 def read_parcel(home, key, coord):
-    tar_bytes = regular(home, f"store/{key}/source.tar").read_bytes()
-    seal_bytes = regular(home, f"store/{key}/seal.toml").read_bytes()
-    seal = lemma.parse_seal(seal_bytes, coord)
-    if hashlib.sha256(tar_bytes).hexdigest() != seal["source"]:
-        raise Refusal("source.tar digest disagrees with emitted seal.toml")
-    return tar_bytes, seal_bytes, seal
+    return parcel.read(home, f"store/{key}/", coord)
 
 
 def build_parcels(workspace, home, items, build_ctx):
