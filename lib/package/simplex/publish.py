@@ -1,6 +1,7 @@
 import hashlib
-import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -99,21 +100,34 @@ def verify_readback(origin, key, expected):
     raise Refusal(f"public readback of {origin}{key} did not converge")
 
 
+def read_parcel(home, key, coord):
+    tar_bytes = regular(home, f"store/{key}/source.tar").read_bytes()
+    seal_bytes = regular(home, f"store/{key}/seal.toml").read_bytes()
+    seal = lemma.parse_seal(seal_bytes, coord)
+    if hashlib.sha256(tar_bytes).hexdigest() != seal["source"]:
+        raise Refusal("source.tar digest disagrees with emitted seal.toml")
+    return tar_bytes, seal_bytes, seal
+
+
 def build_parcels(workspace, home, items, build_ctx):
-    driver, runner, env, bound = build_ctx
+    driver, runner, bound = build_ctx
     version, channel = bound
     parcels = []
+    env = {"HOME": str(home), "SIMPLEX_HOME": str(home)}
     for item in items:
-        runner([str(driver), "publish", f"lemmas/{item['seat']}", "--home", str(home)], workspace, env)
         coord = {"scope": item["scope"], "name": item["name"], "version": version, "channel": channel}
         key = lemma.prefix(coord)
-        tar_path = regular(home, f"store/{key}/source.tar")
-        seal_path = regular(home, f"store/{key}/seal.toml")
-        tar_bytes = tar_path.read_bytes()
-        seal_bytes = seal_path.read_bytes()
-        seal = lemma.parse_seal(seal_bytes, coord)
-        if hashlib.sha256(tar_bytes).hexdigest() != seal["source"]:
-            raise Refusal(f"packed {key}/source.tar disagrees with emitted seal.toml")
+        print(f"Simplex local generation {key}", file=sys.stderr, flush=True)
+        try:
+            runner([str(driver), "publish", f"lemmas/{item['seat']}", "--home", str(home)], workspace, env)
+        except subprocess.CalledProcessError as error:
+            raise Refusal(f"Simplex local generation {key} exited with status {error.returncode}") from error
+        except OSError as error:
+            raise Refusal(f"Simplex local generation {key} could not start: {error.strerror}") from error
+        try:
+            tar_bytes, seal_bytes, seal = read_parcel(home, key, coord)
+        except (Refusal, OSError) as error:
+            raise Refusal(f"Simplex local preflight {key}: {error}") from error
         parcels.append((item, key, tar_bytes, seal_bytes, seal))
     return parcels
 
@@ -134,14 +148,14 @@ def publish(source, release_marker, tools=Tools(), reader=None):
         lemma.hydrate(workspace, home, fetch)
         fetch_driver = seed.acquire if tools.acquire is None else tools.acquire
         driver, driver_facts = fetch_driver(basis.seed_for({"seed": {}}, LINUX_TARGET), LINUX_TARGET, root / "seed")
-        env = dict(os.environ, SIMPLEX_HOME=str(home))
-        parcels = build_parcels(workspace, home, items, (driver, tools.stream, env, bound))
+        parcels = build_parcels(workspace, home, items, (driver, tools.stream, bound))
     tools.confirm()
     open_writer = (lambda name: r2.writer(name, "SIMPLEX")) if tools.writer is None else tools.writer
     bucket = open_writer(registry["bucket"])
     store_ref = r2.reference(bucket)
     published = []
     for item, key, tar_bytes, seal_bytes, seal in parcels:
+        print(f"Wharf public Simplex publication {key}", file=sys.stderr, flush=True)
         tar_state = create_immutable(bucket, f"{key}/source.tar", tar_bytes, TAR_HEADERS)
         seal_state = create_immutable(bucket, f"{key}/seal.toml", seal_bytes, SEAL_HEADERS)
         verify_readback(origin, key, (tar_bytes, seal_bytes, fetch))

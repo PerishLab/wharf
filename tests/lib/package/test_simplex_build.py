@@ -2,18 +2,100 @@ import hashlib
 import io
 import json
 import struct
+import subprocess
 import tarfile
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
-from lib.package.simplex import build, seed
+from lib.package.simplex import build, publish, seed
 from lib.refusal import Refusal
 from tests.lib.identity.test_pe import image
+from tests.lib.package.test_simplex_basis import init_repo
 
 LINUX = "x86_64-unknown-linux-gnu"
 WINDOWS = "x86_64-pc-windows-msvc"
+
+
+def lemma_sources():
+    files = {"simplex.toml": 'schema = "simplex.workspace/v1"\nlemmas = ["small", "large"]\n'}
+    for name in ("small", "large"):
+        files[f"lemmas/{name}/simplex.toml"] = (
+            f'schema = "simplex.lemma/v1"\n[lemma]\nscope = "perish"\nname = "{name}"\nversion = "0.0.0"\nchannel = "stable"\n'
+        )
+        files[f"lemmas/{name}/main.sx"] = "pub fn value() -> i64 { 1 }\n"
+    return files
+
+
+class SimplexParcelTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        init_repo(self.root, '[identity]\nns = "sample"\n[release.simplex]\nlemmas = ["small", "large"]\n', lemma_sources())
+        self.payload = b"source archive"
+        self.contract = b'[contract]\nsurface = "' + b"ab" * 32 + b'"\nlayout = ""\n'
+        self.confirm = mock.Mock()
+        self.writer = mock.Mock()
+        self.reader = mock.Mock()
+
+    def produce(self, command, cwd, env):
+        name = Path(command[2]).name
+        key = f"perish/{name}/0.1.0/rc1"
+        home = Path(command[-1])
+        self.assertEqual(env, {"HOME": str(home), "SIMPLEX_HOME": str(home)})
+        api = sha256(b"simplex.semantic/v1\n" + b"\xab" * 32)
+        abi = sha256(b"simplex.layout/v1\n")
+        seal = (f'schema = "simplex.seal/v1"\nscope = "perish"\nname = "{name}"\nversion = "0.1.0"\nchannel = "rc1"\n'
+                f'source = "{sha256(self.payload)}"\napi = "{api}"\nabi = "{abi}"\n').encode()
+        if name == "large":
+            seal, body = self.change(seal, self.payload, command)
+        else:
+            body = self.payload
+        out = home / "store" / key
+        out.mkdir(parents=True)
+        for suffix, content in (("source.tar", body), ("seal.toml", seal)):
+            (out / suffix).write_bytes(content)
+            self.emitted[f"{key}/{suffix}"] = content
+
+    def transfer(self, change):
+        self.change = change
+        self.emitted = {}
+        tools = publish.Tools(self.produce, self.confirm, lambda *_: (Path("/bin/simplex"), {}), self.writer)
+        return publish.publish(self.root, "v0.1.0-rc.1", tools, self.reader)
+
+    def test_late_parcel_refusal_precedes_confirmation_and_writer(self):
+        cases = (
+            (lambda seal, body, _: (seal + b"unknown = 1\n", body), "local preflight.*large.*top-level keys"),
+            (lambda seal, body, _: (seal + self.contract.replace(b"ab", b"cd"), body), "local preflight.*large.*surface digest mismatch"),
+            (lambda seal, body, _: (seal + self.contract, body + b"!"), "local preflight.*large.*source.tar digest"),
+            (mock.Mock(side_effect=subprocess.CalledProcessError(6, ["simplex"])), "local generation.*large.*status 6"),
+        )
+        for change, expected in cases:
+            with self.subTest(expected=expected), mock.patch("sys.stderr") as log, self.assertRaisesRegex(Refusal, expected):
+                self.transfer(change)
+            self.assertIn("perish/small/0.1.0/rc1/seal.toml", self.emitted)
+            self.assertNotIn("Wharf public Simplex publication", str(log.write.call_args_list))
+            self.confirm.assert_not_called()
+            self.writer.assert_not_called()
+            self.reader.assert_not_called()
+
+    def test_legacy_and_contract_bytes_are_used_for_publication_and_readback(self):
+        objects = {}
+        bucket = mock.Mock(name="bucket", endpoint="https://example.r2.cloudflarestorage.com")
+        bucket.name = "perish-simplex"
+        bucket.create.side_effect = lambda key, body, headers: objects.update({key: body})
+        self.writer.return_value = bucket
+        self.reader.side_effect = lambda url: objects[url.removeprefix("https://simplex.perish.uk/")]
+        with mock.patch("sys.stderr") as log:
+            self.transfer(lambda seal, body, _: (seal + self.contract, body))
+        self.assertEqual(objects, self.emitted)
+        self.assertEqual(list(objects), list(self.emitted))
+        self.assertEqual(self.reader.call_count, len(objects))
+        self.assertIn("Wharf public Simplex publication", str(log.write.call_args_list))
+        self.assertTrue(all(item["published"] for item in publish.proven(self.root, "v0.1.0-rc.1", self.reader)))
 
 
 def pe_repro(kinds=(2, 16)):
