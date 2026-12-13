@@ -1,9 +1,12 @@
 import ast
 import hashlib
 import importlib.util
+from functools import lru_cache
 from pathlib import Path
 
 from lib.content import resources
+
+SOURCE_LIMIT = 24 * 1024
 
 
 def package():
@@ -21,12 +24,28 @@ def source(module):
     return None
 
 
-def imported(path):
-    for node in ast.walk(ast.parse(path.read_text())):
+def statements(text):
+    for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.ImportFrom) and node.module:
-            yield from [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+            yield node.module, tuple(alias.name for alias in node.names)
         elif isinstance(node, ast.Import):
-            yield from (alias.name for alias in node.names)
+            yield None, tuple(alias.name for alias in node.names)
+
+
+@lru_cache(maxsize=128)
+def parsed(text):
+    return tuple(statements(text))
+
+
+def imported(path):
+    text = path.read_text()
+    imports = parsed(text) if len(text) <= SOURCE_LIMIT else statements(text)
+    for module, names in imports:
+        if module:
+            yield module
+            yield from (f"{module}.{name}" for name in names)
+        else:
+            yield from names
 
 
 def closure(modules):
