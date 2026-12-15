@@ -277,7 +277,7 @@ def prepared(request, inspect=evidence.inspect):
         if git(held, "rev-parse", "HEAD^{tree}") != request.identity["tree"]:
             raise Refusal("release marker checkout differs from the declared source")
         paths = git(held, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
-        extra = (*(evidence.TOOLS[:2] if any(Path(name).name in {"package.json", "pnpm-lock.yaml"} for name in paths) else ()), *(("simplex",) if "simplex.toml" in paths else ()))
+        extra = replay.extra_tools(root, paths)
         if extra:
             env["PATH"] = path
             held["tools"] = tools = evidence.tools(source, env, inspect, (*extra, *tools))

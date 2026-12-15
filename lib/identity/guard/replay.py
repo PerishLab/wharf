@@ -14,6 +14,48 @@ from lib.identity.guard.pull import Held
 
 INDEX = registry.KNOWN["perish"]["index"]
 SOURCE = "sparse+" + INDEX
+MANAGED = (*evidence.TOOLS[:2], "simplex")
+
+
+def workflow_programs(seat, depth=0):
+    if depth > 8:
+        raise Refusal("release snapshot workflow.tool nests too deeply")
+    if isinstance(seat, dict):
+        return {name for child in seat.values() for name in workflow_programs(child, depth + 1)}
+    if isinstance(seat, list):
+        return {item["program"] for item in seat if isinstance(item, dict) and isinstance(item.get("program"), str)}
+    return set()
+
+
+def declared_tools(root, paths):
+    if "plumb.toml" not in paths:
+        return set()
+    path = Path(root) / "plumb.toml"
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise Refusal("release snapshot plumb.toml must be a regular file")
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise Refusal("release snapshot plumb.toml is unreadable") from error
+    workflow = document.get("workflow")
+    if workflow is None:
+        return set()
+    if not isinstance(workflow, dict):
+        raise Refusal("release snapshot workflow declaration must be a table")
+    tool = workflow.get("tool")
+    if tool is None:
+        return set()
+    if not isinstance(tool, dict):
+        raise Refusal("release snapshot workflow.tool declaration must be a table")
+    return workflow_programs(tool)
+
+
+def extra_tools(root, paths):
+    selected = set(evidence.TOOLS[:2]) if any(Path(name).name in {"package.json", "pnpm-lock.yaml"} for name in paths) else set()
+    if "simplex.toml" in paths:
+        selected.add("simplex")
+    selected |= declared_tools(root, paths)
+    return tuple(name for name in MANAGED if name in selected)
 
 
 def applies(held, git):
