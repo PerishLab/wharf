@@ -480,6 +480,94 @@ function Release-Lock {{
     }}
 }}
 
+function Sweep-Retired([string]$Directory) {{
+    if (![System.IO.Directory]::Exists($Directory)) {{
+        return
+    }}
+    foreach ($name in $binaries) {{
+        foreach ($retired in @(Get-ChildItem -Force -File -LiteralPath $Directory -Filter ".$name-old-*.exe" -ErrorAction SilentlyContinue)) {{
+            if ($retired.Name -cnotmatch ('^\.' + [regex]::Escape($name) + '-old-[a-f0-9]{{32}}-([a-f0-9]{{64}})\.exe$') -or ($retired.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {{
+                continue
+            }}
+            try {{
+                if ($Matches[1] -ceq (File-Hash $retired.FullName)) {{
+                    [System.IO.File]::Delete($retired.FullName)
+                }}
+            }}
+            catch {{
+                [Console]::Error.WriteLine("deferred retired {product} executable $($retired.FullName)")
+            }}
+        }}
+    }}
+}}
+
+function Swap-Executable([string]$binPath, [string]$Next, [string]$Directory, [string]$Expected) {{
+    $placed = $false
+    $retired = $null
+    $entryItem = Get-Item -Force -LiteralPath $binPath -ErrorAction SilentlyContinue
+    if ($null -ne $entryItem) {{
+        if ($entryItem.PSIsContainer -or ($entryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {{
+            throw "refusing redirected {product} entrypoint: $binPath"
+        }}
+        $retired = Join-Path $Directory (".$($entryItem.BaseName)-old-" + [System.Guid]::NewGuid().ToString('N') + '-' + (File-Hash $binPath) + '.exe')
+        if ($null -ne (Get-Item -Force -LiteralPath $retired -ErrorAction SilentlyContinue)) {{
+            throw "refusing existing retired entrypoint: $retired"
+        }}
+        [System.IO.File]::Move($binPath, $retired)
+    }}
+    try {{
+        [System.IO.File]::Move($Next, $binPath)
+        $placed = $true
+        if ($Expected) {{
+            $actual = (& $binPath --version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $Expected) {{
+                throw "installed {product} version mismatch: expected $Expected got $actual"
+            }}
+            Write-Output $actual
+        }}
+    }}
+    catch {{
+        if ($placed) {{ [System.IO.File]::Move($binPath, $Next) }}
+        if ($null -ne $retired) {{ [System.IO.File]::Move($retired, $binPath) }}
+        throw
+    }}
+    if ($null -ne $retired) {{
+        Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $retired
+    }}
+}}
+
+function Sweep-Version([string]$Seat) {{
+    $target = Join-Path $installRoot $Seat
+    $allowed = @($markerName) + @($binaries | ForEach-Object {{ "$_.exe" }})
+    foreach ($item in @(Get-ChildItem -Force -LiteralPath $target)) {{
+        if ($item.Name -cnotin $allowed -or $item.PSIsContainer -or
+            ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {{
+            [Console]::Error.WriteLine("preserved unexpected version seat content: $($item.FullName)")
+            return
+        }}
+    }}
+    $failed = $false
+    foreach ($name in $binaries) {{
+        $path = Join-Path $target "$name.exe"
+        if (![System.IO.File]::Exists($path)) {{
+            continue
+        }}
+        try {{
+            Remove-Item -Force -ErrorAction Stop -LiteralPath $path
+        }}
+        catch {{
+            $failed = $true
+        }}
+    }}
+    if ($failed) {{
+        [Console]::Error.WriteLine("deferred locked {product} version seat $target")
+        return
+    }}
+    Remove-Item -Force -LiteralPath (Join-Path $target $markerName)
+    [System.IO.Directory]::Delete($target)
+    Write-Output "swept {product} $Seat from $installRoot"
+}}
+
 function Install-Product {{
     $explicitVersion = ![string]::IsNullOrWhiteSpace($version)
     Acquire-Lock
@@ -487,6 +575,7 @@ function Install-Product {{
     $stage = $null
     $next = $null
     try {{
+        $probes = @{{}}
         Adopt-Legacy-Stable
         $tmpdir = Join-Path ([System.IO.Path]::GetTempPath()) ("{product}-" + [System.Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tmpdir | Out-Null
@@ -565,7 +654,8 @@ function Install-Product {{
                 'base' {{ "$name $baseVersion" }}
                 default {{ throw 'invalid generated version probe' }}
             }}
-            if ($stagedVersion -cne $expectedVersion) {{
+            $probes[$name] = $expectedVersion
+            if ($LASTEXITCODE -ne 0 -or $stagedVersion -cne $expectedVersion) {{
                 throw "binary version mismatch: expected $expectedVersion got $stagedVersion"
             }}
             $entry = Join-Path $localBinDir "$name.exe"
@@ -604,7 +694,7 @@ function Install-Product {{
                 Write-Output "repairing {product} $resolvedVersion $name : installed sha256=$installedDigest selected sha256=$selectedDigest"
                 $next = Join-Path $target (".$name-repair-" + [System.Guid]::NewGuid().ToString('N'))
                 Copy-Item -LiteralPath $candidate -Destination $next
-                [System.IO.File]::Replace($next, $path, [NullString]::Value)
+                Swap-Executable $path $next $installRoot ''
                 $next = $null
             }}
         }}
@@ -629,10 +719,11 @@ function Install-Product {{
             $binPath = Join-Path $localBinDir "$name.exe"
             $next = Join-Path $localBinDir (".$name-" + [System.Guid]::NewGuid().ToString('N') + '.exe')
             Copy-Item -LiteralPath (Join-Path $target "$name.exe") -Destination $next
-            Move-Item -Force -LiteralPath $next -Destination $binPath
+            Swap-Executable $binPath $next $localBinDir $probes[$name]
             $next = $null
-            & $binPath --version
         }}
+        Sweep-Retired $localBinDir
+        Sweep-Retired $installRoot
         if ('{product}' -eq 'plumb') {{
             & (Join-Path $localBinDir 'plumb.exe') configuration install
         }}
@@ -641,8 +732,7 @@ function Install-Product {{
             if ($found.Name -eq $resolvedVersion -or !(Version-Owned $found.Name)) {{
                 continue
             }}
-            Remove-Item -Recurse -Force -LiteralPath $found.FullName
-            Write-Output "swept {product} $($found.Name) from $installRoot"
+            Sweep-Version $found.Name
         }}
         Write-Output "installed {product} $resolvedVersion to $localBinDir"
     }}
@@ -664,6 +754,10 @@ function Uninstall-Product {{
     Acquire-Lock
     try {{
         Adopt-Legacy-Stable
+        if (Root-Owned) {{
+            Sweep-Retired $localBinDir
+            Sweep-Retired $installRoot
+        }}
         if (![string]::IsNullOrWhiteSpace($version)) {{
             $target = Join-Path $installRoot $version
             if ([System.IO.Directory]::Exists($target)) {{
