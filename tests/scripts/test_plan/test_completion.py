@@ -81,6 +81,10 @@ class Completion(unittest.TestCase):
             result = planner.record(self.held)
         recorded = plan.read(self.bucket, self.held)
         self.assertEqual(result["entry"]["channel"], "run")
+        self.assertEqual(result["reuse"], dict(guard="completed", run=1, skip=len(completion.MEDIA) - 1, reused=0))
+        self.assertEqual(result["timings"]["planning"], 0)
+        self.assertTrue(all(type(value) is int and value >= 0 for value in result["timings"].values()))
+        self.assertGreaterEqual(result["timings"]["total"], result["timings"]["snapshot"] + result["timings"]["recording"])
         self.assertEqual(recorded["shape"]["layers"], [])
         self.assertEqual(recorded["context"]["snapshot"], self.expected)
 

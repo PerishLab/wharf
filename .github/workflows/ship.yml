@@ -501,7 +501,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: rust node pnpm
+          prepare: ${{ steps.engines.outputs.prepare }}
           node: ${{ steps.engines.outputs.node }}
           pnpm: ${{ steps.engines.outputs.pnpm }}
           rust: ${{ fromJSON(steps.engines.outputs.domain)['rust.version'] }}
@@ -694,6 +694,7 @@ jobs:
       node: ${{ steps.engines.outputs.node }}
       pnpm: ${{ steps.engines.outputs.pnpm }}
       domain: ${{ steps.engines.outputs.domain }}
+      prepare: ${{ steps.engines.outputs.prepare }}
       cfworker: ${{ steps.plan.outputs.cfworker }}
       npm: ${{ steps.npm.outputs.decision }}
       oci: ${{ steps.oci.outputs.decision }}
@@ -782,7 +783,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: rust node pnpm
+          prepare: ${{ steps.engines.outputs.prepare }}
           node: ${{ steps.engines.outputs.node }}
           pnpm: ${{ steps.engines.outputs.pnpm }}
           rust: ${{ fromJSON(steps.engines.outputs.domain)['rust.version'] }}
@@ -1238,7 +1239,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: snapshot rust node pnpm
+          prepare: snapshot ${{ needs.plan.outputs.prepare }}
           node: ${{ needs.plan.outputs.node }}
           pnpm: ${{ needs.plan.outputs.pnpm }}
           rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}
@@ -1297,7 +1298,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: snapshot rust node pnpm
+          prepare: snapshot ${{ needs.plan.outputs.prepare }}
           node: ${{ needs.plan.outputs.node }}
           pnpm: ${{ needs.plan.outputs.pnpm }}
           rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}
@@ -1355,7 +1356,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: snapshot rust node pnpm
+          prepare: snapshot ${{ needs.plan.outputs.prepare }}
           node: ${{ needs.plan.outputs.node }}
           pnpm: ${{ needs.plan.outputs.pnpm }}
           rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}
@@ -1401,7 +1402,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: snapshot rust node pnpm
+          prepare: snapshot ${{ needs.plan.outputs.prepare }}
           node: ${{ needs.plan.outputs.node }}
           pnpm: ${{ needs.plan.outputs.pnpm }}
           rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}
@@ -1500,7 +1501,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: snapshot rust node pnpm
+          prepare: snapshot ${{ needs.plan.outputs.prepare }}
           node: ${{ needs.plan.outputs.node }}
           pnpm: ${{ needs.plan.outputs.pnpm }}
           rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}
@@ -1547,7 +1548,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: snapshot rust node pnpm
+          prepare: snapshot ${{ needs.plan.outputs.prepare }}
           node: ${{ needs.plan.outputs.node }}
           pnpm: ${{ needs.plan.outputs.pnpm }}
           rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}
@@ -1597,7 +1598,7 @@ jobs:
       - name: "[prepare] machine"
         uses: ./wharf/.github/actions/prepare
         with:
-          prepare: snapshot rust node pnpm
+          prepare: snapshot ${{ needs.plan.outputs.prepare }}
           node: ${{ needs.plan.outputs.node }}
           pnpm: ${{ needs.plan.outputs.pnpm }}
           rust: ${{ fromJSON(needs.plan.outputs.domain)['rust.version'] }}

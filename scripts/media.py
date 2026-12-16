@@ -10,6 +10,7 @@ from lib.content import executables, resources
 from lib.identity import bind
 from lib.identity.guard import execution
 from lib.media import chart, node, npm, oci, release
+from lib.media.release import planning
 from lib.package.simplex import publish as simplex_publish_media
 from lib.refusal import Refusal
 from lib.process import git, run, stream
@@ -32,7 +33,7 @@ def decided(published, held, carried=True):
 
 def engines(held):
     versions = toolchain.resolve()
-    answered = {"domain": toolchain.encoded(versions)}
+    answered = {"domain": toolchain.encoded(versions), "prepare": " ".join(planning.workspace(held["source"]))}
     answered.update(node=versions["node.version"], pnpm=versions["pnpm.version"])
     return parameters.answer(answered)
 

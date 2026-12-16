@@ -71,6 +71,8 @@ class SimplexPlanShipTests(unittest.TestCase):
                 result = plan.record(held)
 
             entries = result["entry"]
+            self.assertEqual(entries["validate"], "skip")
+            self.assertEqual(result["reuse"], dict(guard="verified", run=9, skip=len(plan.MEDIA) + 1, reused=0))
             for suffix in ("linux", "macos", "windows"):
                 self.assertIn(f"simplex-{suffix}", entries)
                 self.assertIn(f"bind-{suffix}", entries)
@@ -180,6 +182,8 @@ class SimplexPlanShipTests(unittest.TestCase):
                 mock.patch.object(plan.parameters, "answer", side_effect=lambda v: answers.update(v) or v):
                 result = plan.record(held)
             self.assertEqual(result["entry"], {**{name: "skip" for name in plan.MEDIA if name != "simplex"}, "simplex": "run"})
+            self.assertEqual(result["reuse"], dict(guard="verified", run=1, skip=len(plan.MEDIA) - 1, reused=0))
+            self.assertTrue(all(type(value) is int and value >= 0 for value in result["timings"].values()))
             self.assertEqual(answers["binaryproof"], "false")
             self.assertEqual(answers["cfworker"], "skip")
             self.assertEqual(json.loads(answers["presence"])["simplex"], "present")

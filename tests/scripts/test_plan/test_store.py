@@ -35,7 +35,7 @@ class Store(unittest.TestCase):
         bucket.credentials = Credentials()
         return bucket
 
-    def observe(self, bucket):
+    def observe(self, bucket, digest=None):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
             (root / "plumb.toml").write_text("[release]\n")
@@ -44,7 +44,9 @@ class Store(unittest.TestCase):
 
             @contextmanager
             def prepared(request):
-                yield root, dict(schema="wharf.release.snapshot/v1", source=identity, head="d" * 40, tree=held["tree"], packages=[], controls={}, domain={}, guard={}), lambda: None
+                if digest:
+                    request.pull()
+                yield root, dict(schema="wharf.release.snapshot/v1", source=identity, head="d" * 40, tree=held["tree"], packages=[], controls={}, domain={}, guard={"digest": digest} if digest else {}), lambda: None
 
             patches = [(plan.snapshot, "prepared", prepared), (plan.toolchain, "versions", lambda: {}), (plan.r2, "configured", lambda: bucket), (plan.basis, "carried", lambda source: False), (plan.trial, "capture", lambda source, identity: None), (plan.node, "carried", lambda source: False), (plan.cfworker, "workers", lambda source: []), (plan.preflight, "planning", lambda *args: None), (plan.material, "capture", lambda source, verified: {"schema": "wharf.release.material/v1", "snapshot": "0" * 64, "files": []})]
             for target, name, value in patches:
@@ -70,6 +72,10 @@ class Store(unittest.TestCase):
         self.assertNotIn(Credentials.access_key, json.dumps(result))
         self.assertEqual(result.pop("storage"), dict(schema="wharf.store.reference/v1", state="observed", host=bucket.host, bucket=bucket.name, access_sha256=hashlib.sha256(Credentials.access_key.encode()).hexdigest()))
         without.pop("storage")
+        for observed in (result, without):
+            elapsed = observed.pop("timings")
+            self.assertEqual(set(elapsed), {"snapshot", "planning", "recording", "total"})
+            self.assertTrue(all(type(value) is int and value >= 0 for value in elapsed.values()))
         self.assertEqual(result, without)
         self.assertEqual(outputs, old_outputs)
         self.assertEqual(bucket.objects, baseline.objects)
@@ -101,3 +107,32 @@ class Store(unittest.TestCase):
                     with self.assertRaisesRegex(Refusal, "storage unavailable"):
                         self.observe(bucket)
                 observer.assert_not_called()
+
+    def test_diagnostics(self):
+        baseline = self.bucket()
+        bucket = self.bucket()
+        with mock.patch.object(plan.planning.time, "monotonic_ns", side_effect=[0, 1_500_000, 4_500_000, 8_500_000]):
+            result, outputs = self.observe(bucket)
+        self.assertEqual(result["timings"], dict(snapshot=1, planning=3, recording=4, total=8))
+        self.assertEqual(result["reuse"], dict(guard="verified", run=0, skip=len(plan.MEDIA), reused=0))
+        with mock.patch.object(plan.planning.time, "monotonic_ns", return_value=0):
+            other, answers = self.observe(baseline)
+        self.assertNotEqual(other["timings"], result["timings"])
+        self.assertEqual(bucket.objects, baseline.objects)
+        self.assertEqual(answers, outputs)
+        self.assertEqual(result["plan"], "plan/PerishLab/demo/v1.2.3/7-1.json")
+        document = json.loads(bucket.get(result["plan"]))
+        self.assertEqual(set(document), {"schema", "context", "engines", "entries", "shape"})
+        for name in ("reuse", "timings"):
+            self.assertNotIn(name, document["context"])
+            self.assertNotIn(name, result["decided"])
+
+    def test_offers(self):
+        found = [({"run": 6, "artifact": 1}, "a" * 64, "body")]
+        for digest, mode in [("a" * 64, "pulled"), ("b" * 64, "verified")]:
+            with self.subTest(mode=mode), mock.patch.object(plan.pull, "offered", return_value=found):
+                result, _ = self.observe(self.bucket(), digest)
+                self.assertEqual(result["reuse"]["guard"], mode)
+        with mock.patch.object(plan.pull, "offered", side_effect=Refusal("unavailable")):
+            result, _ = self.observe(self.bucket(), "a" * 64)
+            self.assertEqual(result["reuse"]["guard"], "verified")

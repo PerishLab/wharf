@@ -73,7 +73,7 @@ class Answered(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "output"
         path.write_text("")
         with mock.patch.dict(os.environ, {parameters.OUTPUT: str(path)}):
-            named = plan.emit(entries, "3", pinned=pinned)
+            named = plan.emit(entries, dict(attempt="3", configuration=pinned))
         return named, path.read_text()
 
     def test_the_layers_and_single_jobs_are_written_where_the_runner_reads_them(self):
@@ -150,6 +150,7 @@ class Media(unittest.TestCase):
         self.assertEqual((recorded["recalled"], recorded["pulled"], recorded["remembered"]), (None, None, True))
         stable = dict(held, marker="v0.2.0", run="8")
         reused = recorded_with(stable, source, bucket)
+        self.assertEqual(reused["reuse"], dict(guard="recalled", run=1, skip=len(plan.MEDIA) - 1, reused=0))
         self.assertEqual((reused["recalled"], reused["remembered"]), ({"marker": "v0.2.0-rc.1", "run": "7", "attempt": "1"}, False))
         document = json.loads(bucket.get(reused["plan"]))
         self.assertEqual(document["context"]["recalled"]["marker"], "v0.2.0-rc.1")

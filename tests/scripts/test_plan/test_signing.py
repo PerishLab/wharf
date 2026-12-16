@@ -28,7 +28,7 @@ class Signing(unittest.TestCase):
             for value in entries.values():
                 value['decision'] = 'reuse'
             with self.subTest(targets=targets), mock.patch.object(plan.parameters, 'answer'):
-                self.assertEqual(plan.emit(entries, '1')['signer'], expected)
+                self.assertEqual(plan.emit(entries, dict(attempt='1'))['signer'], expected)
 
     def test_unscoped_unit_retains_conservative_existing_preparation(self):
         self.assertEqual(plan.unit('bind-linux')['prepare'], ['rcodesign'])
