@@ -107,20 +107,21 @@ def read_parcel(home, key, coord):
 def build_parcels(workspace, home, items, build_ctx):
     driver, runner, bound = build_ctx
     version, channel = bound
+    data = home / ".simplex"
     parcels = []
-    env = {"HOME": str(home), "SIMPLEX_HOME": str(home)}
+    env = {"HOME": str(home), "SIMPLEX_HOME": str(data)}
     for item in items:
         coord = {"scope": item["scope"], "name": item["name"], "version": version, "channel": channel}
         key = lemma.prefix(coord)
         print(f"Simplex local generation {key}", file=sys.stderr, flush=True)
         try:
-            runner([str(driver), "publish", f"lemmas/{item['seat']}", "--home", str(home)], workspace, env)
+            runner([str(driver), "publish", f"lemmas/{item['seat']}", "--home", str(data)], workspace, env)
         except subprocess.CalledProcessError as error:
             raise Refusal(f"Simplex local generation {key} exited with status {error.returncode}") from error
         except OSError as error:
             raise Refusal(f"Simplex local generation {key} could not start: {error.strerror}") from error
         try:
-            tar_bytes, seal_bytes, seal = read_parcel(home, key, coord)
+            tar_bytes, seal_bytes, seal = read_parcel(data, key, coord)
         except (Refusal, OSError) as error:
             raise Refusal(f"Simplex local preflight {key}: {error}") from error
         parcels.append((item, key, tar_bytes, seal_bytes, seal))
@@ -140,7 +141,7 @@ def publish(source, release_marker, tools=Tools(), reader=None):
         home = root / "home"
         shutil.copytree(Path(source), workspace, symlinks=False, ignore=shutil.ignore_patterns(".git"))
         bound = lemma.bind(workspace, release_marker, [item["seat"] for item in items])
-        lemma.hydrate(workspace, home, fetch)
+        lemma.hydrate(workspace, home / ".simplex", fetch)
         fetch_driver = seed.acquire if tools.acquire is None else tools.acquire
         driver, driver_facts = fetch_driver(basis.seed_for({"seed": {}}, LINUX_TARGET), LINUX_TARGET, root / "seed")
         parcels = build_parcels(workspace, home, items, (driver, tools.stream, bound))

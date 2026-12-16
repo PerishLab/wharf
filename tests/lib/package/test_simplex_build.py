@@ -44,8 +44,11 @@ class SimplexParcelTests(unittest.TestCase):
     def produce(self, command, cwd, env):
         name = Path(command[2]).name
         key = f"perish/{name}/0.1.0/rc1"
-        home = Path(command[-1])
-        self.assertEqual(env, {"HOME": str(home), "SIMPLEX_HOME": str(home)})
+        data = Path(command[-1])
+        self.assertEqual(data.name, ".simplex")
+        self.assertNotEqual(data, data.parent)
+        self.assertTrue((data / "store").is_dir())
+        self.assertEqual(env, {"HOME": str(data.parent), "SIMPLEX_HOME": str(data)})
         api = sha256(b"simplex.semantic/v1\n" + b"\xab" * 32)
         abi = sha256(b"simplex.layout/v1\n")
         seal = (f'schema = "simplex.seal/v1"\nscope = "perish"\nname = "{name}"\nversion = "0.1.0"\nchannel = "rc1"\n'
@@ -54,7 +57,7 @@ class SimplexParcelTests(unittest.TestCase):
             seal, body = self.change(seal, self.payload, command)
         else:
             body = self.payload
-        out = home / "store" / key
+        out = data / "store" / key
         out.mkdir(parents=True)
         for suffix, content in (("source.tar", body), ("seal.toml", seal)):
             (out / suffix).write_bytes(content)
