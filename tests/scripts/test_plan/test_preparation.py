@@ -1,5 +1,6 @@
 from contextlib import contextmanager, ExitStack
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -167,3 +168,105 @@ class Preparation(unittest.TestCase):
                 with snapshot.prepared(snapshot.Request(repository.root, identity, domain), inspect=inspect) as (_, record, _):
                     self.assertTrue(record["guard"]["ok"])
             self.assertEqual(observed_paths, [(str((bins / "nodebin" / "node").resolve()), str((bins / "pnpmbin" / "pnpm").resolve()))])
+
+
+class Machines(unittest.TestCase):
+    def repository(self, files):
+        from lib.process import git
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        for name, body in {"plumb.toml": "[release]\n", **files}.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(body)
+        git(root, "init", "-q")
+        git(root, "add", ".")
+        git(root, "-c", "user.name=Wharf", "-c", "user.email=wharf@example.invalid", "commit", "-qm", "product")
+        return root
+
+    def engines(self, root):
+        from scripts import media
+
+        versions = plan.toolchain.versions()
+        with mock.patch.object(media.toolchain, "resolve", return_value=versions) as resolve, mock.patch.object(media.parameters, "answer", side_effect=lambda values: values):
+            result = media.engines({"source": root})
+        resolve.assert_called_once_with()
+        self.assertEqual(json.loads(result["domain"]), versions)
+        self.assertEqual((result["node"], result["pnpm"]), (versions["node.version"], versions["pnpm.version"]))
+        return result
+
+    def test_languages(self):
+        rust = {"Cargo.toml": "[workspace]\nmembers=['demo']\n", "demo/Cargo.toml": "[package]\nname='demo'\nversion='0.0.0'\n"}
+        node = {"package.json": "{}"}
+        declared = {"plumb.toml": '[[workflow.tool.guard.test]]\nprogram="pnpm"\n[release]\n'}
+        cases = [
+            (rust, "rust"),
+            (node, "node pnpm"),
+            ({**rust, **node}, "rust node pnpm"),
+            ({"simplex.toml": ""}, ""),
+            ({"app/package.json": "{}"}, "node pnpm"),
+            ({"pnpm-lock.yaml": ""}, "node pnpm"),
+            ({**rust, **declared}, "rust node pnpm"),
+        ]
+        for files, expected in cases:
+            with self.subTest(files=sorted(files)):
+                root = self.repository(files)
+                engines = self.engines(root)
+                self.assertEqual(engines["prepare"], expected)
+                tools = expected.split()
+                self.assertEqual(plan.unit("binary-windows", tools=tools)["prepare"], ["autocrlf", "snapshot", *tools])
+                self.assertEqual(plan.unit("binary-arm64", tools=tools)["prepare"], ["musl", *tools])
+                self.assertEqual(plan.unit("bind-linux", tools=tools)["prepare"], ["rcodesign"])
+                self.assertEqual(plan.unit("simplex-linux", tools=tools)["prepare"], [])
+                self.check(root, engines)
+
+    def check(self, root, engines):
+        from lib.content import implementation
+        from lib.store import workload
+
+        bucket = Memory()
+        steps = {name: {"outputs": dict(decision="skip", presence="none")} for name in plan.MEDIA}
+        steps["engines"] = {"outputs": engines}
+        steps["cargo"]["outputs"].update(existing="true", presence="present")
+        steps["npm"]["outputs"].update(existing="false")
+        held = dict(repository="PerishLab/demo", marker="v1.2.3", commit="a" * 40, tree="b" * 40, wharf="c" * 40, run="7", attempt="1", source=root, steps=json.dumps(steps))
+        identity = {name: held[name] for name in plan.IDENTITY}
+
+        @contextmanager
+        def prepared(request):
+            yield root, dict(schema="wharf.release.snapshot/v1", source=identity, head="d" * 40, tree=held["tree"], packages=[], controls={}, domain={}, guard={}), lambda: None
+
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(plan.snapshot, "prepared", prepared))
+            stack.enter_context(mock.patch.object(plan.r2, "configured", return_value=bucket))
+            stack.enter_context(mock.patch.object(plan.trial, "capture", return_value=None))
+            stack.enter_context(mock.patch.object(plan.material, "capture", return_value={}))
+            stack.enter_context(mock.patch.object(plan.parameters, "answer"))
+            result = plan.record(held)
+            document = json.loads(bucket.get(result["plan"]))
+            units = json.loads(result["decided"]["layer-1"])
+            self.assertEqual(len(units), int(plan.basis.carried(root)) + int(plan.node.carried(root)))
+            for unit in units:
+                self.assertEqual(unit["prepare"], ["snapshot", *engines["prepare"].split()])
+            self.assertEqual(result["reuse"], dict(guard="verified", run=len(units), skip=len(plan.MEDIA), reused=1))
+            self.assertEqual(document["entries"]["cargo"], dict(decision="skip", presence="present"))
+            if not plan.node.carried(root):
+                return
+            key = workload.key(plan.node.basis(root, plan.RUNNER), implementation.resourced(["lib.media.node"], []))
+            self.assertEqual(document["entries"]["suite-node"]["key"], key)
+            bucket.create(workload.prefix(key) + "record.json", b"{}")
+            cached = plan.record(dict(held, run="8"))
+            self.assertEqual(cached["reuse"], dict(guard="verified", run=len(units) - 1, skip=len(plan.MEDIA) + 1, reused=2))
+
+    def test_workflow(self):
+        workflow = Path(".github/workflows/ship.yml").read_text()
+        self.assertEqual(workflow.count("          prepare: ${{ steps.engines.outputs.prepare }}"), 2)
+        self.assertIn("      prepare: ${{ steps.engines.outputs.prepare }}\n      cfworker:", workflow)
+        for name in ("npm", "oci", "chart", "release", "cfworker", "cargo", "simplex"):
+            job = re.split(r"\n  [a-z-]+:\n", workflow.split(f"\n  {name}:\n", 1)[1], 1)[0]
+            self.assertIn("prepare: snapshot ${{ needs.plan.outputs.prepare }}", job)
+        action = Path(".github/actions/prepare/action.yml").read_text()
+        self.assertIn('required: false\n    default: ""', action.split("  node:", 1)[0])
+        for step in action.split("    - name: ")[1:]:
+            self.assertIn("contains(inputs.prepare,", step)

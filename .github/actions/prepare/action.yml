@@ -3,7 +3,8 @@ description: Prepare the machine for one layer unit, taking only what its prepar
 inputs:
   prepare:
     description: The preparations this unit names, separated by spaces
-    required: true
+    required: false
+    default: ""
   node:
     description: The domain Node version, when the unit prepares node
     required: false

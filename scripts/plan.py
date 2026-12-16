@@ -5,29 +5,28 @@ from pathlib import Path
 from lib import parameters
 from lib.cargo import basis, manifest, toolchain
 from lib.cargo.suite import check as cargo_check
-from lib.content import canonical, declaration, executables, implementation, marker, resources
+from lib.content import canonical, declaration, executables, marker
 from lib.package.debian import package
 from lib.package.debian.version import debian
 from lib.media import cfworker, node, npm, release
 from lib.media.depot import configuration as depot_configuration
-from lib.media.release import completion
+from lib.media.release import completion, planning
+from lib.media.release.planning import BUILD, UNITS, unit
 from lib.identity.guard import configuration as guard_configuration, coverage, material, pull, snapshot
 from lib.identity.bind import inventory
 from lib.process import git
 from lib.process.promotion import preflight
 from lib.refusal import Refusal
-from lib.store import plan, r2, workload
+from lib.store import plan, r2
 from lib.package.openwrt import operation
 from lib.package.simplex import operation as simplex_operation
 from lib.process.trial import declaration as trial
 
-BUILD = resources.read_json("build/config.json")
-UNITS = resources.read_json("units.json")
 RUNNER = BUILD["runner"]
 PRIMARY = next(target for target in BUILD["targets"] if target["name"] == BUILD["primary"])
 CARGO = (["lib.cargo.basis", "lib.cargo.build"], ["build/config.json", "identity/format.json"])
 SINGLE = ("cfworker",)
-REPORTED = ("key", "decision", "presence", "existing")
+REPORTED = ("key", "decision", "presence", "existing", "prepare")
 MEDIA = ("npm", "oci", "chart", "cargo", "simplex", "release", "channel")
 IDENTITY = ("repository", "marker", "commit", "tree")
 CONTEXT = IDENTITY + ("wharf", "run", "attempt")
@@ -106,13 +105,15 @@ def media(observed, entries):
             raise Refusal(f"step {name} reported no decision for this plan to record")
         entries[name] = {"decision": decision, "presence": observed[name].get("presence", "present")}
 
-def validation(bucket, entries, scoped=None):
+def validation(bucket, entries, scoped=None, suppressed=None):
     if f"bind-{BUILD['primary']}" not in entries:
         return None
     staged = None if scoped is None or scoped.get("preparing") else depot_configuration.prepare(scoped)
     entries["validate"] = plan.decided(bucket, depot_configuration.basis(entries[f"bind-{BUILD['primary']}"]["key"], staged), (["lib.identity.smoke"], ["validators.json"]), entries)
     for name in ("validate", "deb", "verify-deb"):
         if name in entries and entries.get("release", {}).get("decision") == "skip":
+            if suppressed is not None and entries[name]["decision"] == "run":
+                suppressed.add(name)
             entries[name]["decision"] = "skip"
     return staged
 
@@ -120,28 +121,13 @@ def reported(text):
     held = json.loads(text or "{}")
     return {name: {field: value for field, value in (step.get("outputs") or {}).items() if field in REPORTED} for name, step in held.items()}
 
-def unit(name, signing=True):
-    kind, _, target = name.rpartition("-") if "-" in name else (name, "", "")
-    spec = UNITS["units"].get(name) or UNITS["units"].get(kind)
-    if spec is None:
-        return None
-    prepared = spec.get("prepare", [])
-    if spec["action"] == "bind" and not signing:
-        prepared = [tool for tool in prepared if tool != "rcodesign"]
-    named = f"[{spec['verb']}] {spec['object']}"
-    if spec.get("per") != "target":
-        return {"name": named, "action": spec["action"], "target": "", "runner": spec.get("runner", RUNNER), "prepare": prepared}
-    known = next(item for item in BUILD["targets"] if item["name"] == target)
-    prepared = UNITS["prepare"].get(target, []) + prepared
-    return {"name": f"{named} {target}", "action": spec["action"], "target": known["target"], "runner": known["runner"], "prepare": prepared}
-
-def units(entries):
+def units(entries, tools=planning.LANGUAGES):
     layers = plan.layered(entries)["layers"]
     if len(layers) > UNITS["layers"]:
         raise Refusal(f"the plan derived {len(layers)} layers, the workflow runs {UNITS['layers']}")
     held = {}
     for number in range(1, UNITS["layers"] + 1):
-        found = [unit(name, "bind-macos" in entries) for name in (layers[number - 1] if number <= len(layers) else []) if entries[name]["decision"] == "run"]
+        found = [unit(name, "bind-macos" in entries, tools) for name in (layers[number - 1] if number <= len(layers) else []) if entries[name]["decision"] == "run"]
         held[f"layer-{number}"] = list({item["name"]: item for item in found if item}.values())
     return held
 
@@ -150,11 +136,12 @@ def present(entries):
     return dict(held, cfworker="present" if "cfworker" in entries else "none")
 
 
-def emit(entries, attempt, verified=None, pinned=None):
+def emit(entries, context, tools=planning.LANGUAGES):
+    verified, pinned = context.get("snapshot"), context.get("configuration")
     answered = {name: entries[name]["decision"] if name in entries else "skip" for name in SINGLE}
-    answered.update({name: json.dumps(found, separators=(",", ":")) for name, found in units(entries).items()})
+    answered.update({name: json.dumps(found, separators=(",", ":")) for name, found in units(entries, tools).items()})
     answered["presence"] = json.dumps(present(entries), separators=(",", ":"), sort_keys=True)
-    answered["planned"] = attempt
+    answered["planned"] = context["attempt"]
     answered["signer"] = "rcodesign" if "bind-macos" in entries else ""
     answered["configuration"] = "null" if pinned is None else canonical.encode(pinned).decode()
     if verified is not None:
@@ -210,6 +197,7 @@ def standing_configuration(bucket, held, expected):
 
 
 def record(held):
+    diagnostics = planning.Diagnostics()
     source = Path(held["source"])
     if basis.carried(source):
         manifest.unbound(source)
@@ -223,17 +211,19 @@ def record(held):
     recalled, offers, captured = {}, {}, {}
     expected = plan.reserved(bucket, held, recalled)
     completed = None if preparing else completion.prepare(held, bucket, expected)
+    observed = reported(held["steps"])
     if completed is not None:
+        diagnostics.mark("snapshot")
         context, entries = completed
         recorded = completion.recorded(bucket, context, entries)
-        return dict(recorded, storage=storage(bucket), decided=emit(entries, held["attempt"], context["snapshot"], context.get("configuration")), entry={name: entry["decision"] for name, entry in entries.items()})
+        return dict(recorded, storage=storage(bucket), decided=emit(entries, context), **diagnostics.summary("completed", entries, observed))
     request = snapshot.Request(Path(held["source"]), identity, toolchain.versions(), expected, destination=snapshot.destination(held["source"]), recall=lambda observed: plan.recall(bucket, observed, recalled), pull=lambda: pulled(identity, offers), configuration=standing_configuration(bucket, held, expected), captured=captured, material=material.restorer(standing_material(bucket, held, expected)))
     with snapshot.prepared(request) as (root, verified, confirm):
+        diagnostics.mark("snapshot")
         plan.matching(bucket, held, verified)
         suite = trial.capture(root, identity)
         scoped = dict(held, source=root, snapshot=verified)
         entries = {}
-        observed = reported(held["steps"])
         simplex_operation.validate(root)
         if release.carried(root):
             binaries(scoped, bucket, entries)
@@ -245,10 +235,11 @@ def record(held):
             media(observed, entries)
         if entries.get("npm", {}).get("decision") == "run":
             entries["pack-npm"] = plan.decided(bucket, npm.basis(root, held["marker"]), (["lib.media.npm"], []), entries)
-        validated = validation(bucket, entries, scoped)
+        validated = validation(bucket, entries, scoped, diagnostics.suppressed)
         if not preparing:
             plan.legacy(bucket, held, entries, observed)
         engines = node.expected(root) if node.carried(root) else {}
+        tools = planning.tools(basis.carried(root), bool(engines), observed.get("engines", {}).get("prepare", "").split())
         taken = attributed(offers, verified["guard"])
         pinned = captured.get("configuration")
         context = dict({field: held[field] for field in CONTEXT}, snapshot=verified, **({"configuration": pinned} if pinned is not None else {}), **({"validation_configuration": validated} if validated is not None else {}), **({"recalled": recalled} if recalled else {}), **({"pulled": taken} if taken is not None else {}))
@@ -263,10 +254,13 @@ def record(held):
         if preparing:
             preflight.planning(held, identity)
         parameters.answer({"trial": json.dumps(suite, sort_keys=True, separators=(",", ":")), "publisher": json.dumps(identity, sort_keys=True, separators=(",", ":")), "windtun": str(suite is not None and marker.channel(identity["marker"]) in ("alpha", "beta", "rc")).lower()})
+        diagnostics.mark("planning")
         recorded = plan.record(bucket, context, entries, engines)
         parameters.answer({"plan-reference": json.dumps(plan.reference(plan.read(bucket, context)), sort_keys=True, separators=(",", ":"))})
         remembered = False if recalled else plan.remember(bucket, context)
-        return dict(recorded, storage=storage(bucket), recalled=recalled or None, pulled=taken, remembered=remembered, decided=emit(entries, held["attempt"], verified, pinned), entry={name: entries[name]["decision"] for name in sorted(entries)})
+        result = dict(recorded, storage=storage(bucket), recalled=recalled or None, pulled=taken, remembered=remembered, decided=emit(entries, context, tools))
+    guard = planning.acquisition(recalled, offers, verified["guard"])
+    return dict(result, **diagnostics.summary(guard, entries, observed))
 
 
 def named(held):
