@@ -90,7 +90,10 @@ def expected(state, installed):
 
 
 def invoked(shell, script, argv):
-    done = subprocess.run([shell, *INVOKED, str(script), *argv], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    environment = os.environ.copy()
+    if shell == "powershell":
+        environment.pop("PSMODULEPATH", None)
+    done = subprocess.run([shell, *INVOKED, str(script), *argv], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=environment)
     print(done.stdout, file=sys.stderr, end="")
     if done.returncode != 0:
         raise Refusal(f"{shell} {script.name} {' '.join(argv)} exited {done.returncode}")
@@ -150,6 +153,51 @@ def refused(shell, script, argv):
     raise Refusal("manager accepted protected installation content")
 
 
+def running(shell, managers, installed, url):
+    with tempfile.TemporaryDirectory(prefix="wharf-manager-running-") as directory:
+        seat = Path(directory)
+        argv = ["--public-url", url, "--install-root", str(seat / "root"), "--bin-dir", str(seat / "bin")]
+        invoked(shell, managers[MARKERS[0]], ["install", *argv])
+        entry = seat / "bin/demo.exe"
+        binary = seat / "root/v1.0.0/demo.exe"
+        if reported(entry) != "demo v1.0.0":
+            raise Refusal("unexpected initial entrypoint")
+        with subprocess.Popen([str(entry), "--hold"]) as child, subprocess.Popen([str(binary), "--hold"]) as seated:
+            try:
+                output = invoked(shell, managers[MARKERS[0]], ["update", "--version", MARKERS[1], *argv])
+                if reported(entry) != "demo v1.1.0" or child.poll() is not None or seated.poll() is not None:
+                    raise Refusal("live upgrade failed to preserve both running processes")
+                retired = list(entry.parent.glob(".demo-old-*.exe"))
+                if len(retired) != 1 or not matching(binary, retired[0]):
+                    raise Refusal("running executable was not retained under its retired name")
+                if "deferred locked" not in output or not (binary.parent / ".demo-manager").is_file():
+                    raise Refusal("locked version seat did not retain its ownership marker")
+            finally:
+                child.terminate()
+                seated.terminate()
+        invoked(shell, managers[MARKERS[1]], ["install", *argv])
+        found, wanted = observed(seat), expected(MARKERS[1], installed)
+        if found != wanted:
+            raise Refusal(f"after retired executable cleanup: found {json.dumps(found)}, expected {json.dumps(wanted)}")
+        redirected(shell, managers[MARKERS[1]], seat, argv)
+
+
+def redirected(shell, script, seat, argv):
+    entry = seat / "bin/demo.exe"
+    selected = entry.read_bytes()
+    outside = seat / "outside"
+    outside.mkdir()
+    entry.unlink()
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(entry), str(outside)], check=True, capture_output=True)
+    try:
+        refused(shell, script, ["install", *argv])
+        if not outside.is_dir():
+            raise Refusal("redirected entrypoint target was overwritten")
+    finally:
+        entry.rmdir()
+        entry.write_bytes(selected)
+
+
 def stepped(shell, managers, installed, url):
     with tempfile.TemporaryDirectory(prefix="wharf-manager-seat-") as directory:
         seat = Path(directory)
@@ -193,6 +241,7 @@ def windows(held):
             authority = release.place(release.Release(REPOSITORY, "", "", ""))[2]
             with mirror.served(scratch / "authority", authority) as url:
                 steps = stepped(held["shell"], managers, installed, url)
+                running(held["shell"], managers, installed, url)
             cases.append({"scope": scope, "built": built, "installed": installed, "steps": steps})
     return {"action": "manager.windows", "shell": held["shell"], "cases": cases}
 
