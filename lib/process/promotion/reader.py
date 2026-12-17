@@ -6,9 +6,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 
 from lib.identity.bind.spec import entry, require
 from lib.media import release
+from lib.refusal import Refusal
 
 AUTHORITY = "https://releases.plumb.perish.uk"
 LIMIT = 4194304
@@ -77,15 +81,91 @@ def identity():
     return {"producer": actual["producer"]}
 
 
+CURRENT = ContextVar("promotion", default=None)
+PURPOSE = r"channel pointer|release seal|distribution|content object|latest attempt|trial record|scene pointer|scene standing|scene manifest|scene object|request"
+DIGEST = r" \[request sha256:([0-9a-f]{64})\]: "
+PUBLIC = re.compile(
+    rf"public material ({PURPOSE})" + DIGEST +
+    r"(request failed \((?:HTTP [1-5][0-9]{2}|time budget exceeded|cause unknown)\)|"
+    r"body read failed \((?:time budget exceeded|(?:UnexpectedEof|ConnectionReset|TimedOut|Other|BrokenPipe|InvalidData); cause unknown)\)|output budget exceeded)"
+)
+METADATA = re.compile(
+    "GitHub metadata" + DIGEST +
+    r"GitHub request (?:Unsent|Refused|Unknown|Observed|Accepted) \((Input|Custody|Network|Read|Output|Http|Limited|Graphql|Shape)\)"
+    r'; HTTP status (?:None|Some\([1-5][0-9]{2}\)); request (?:None|Some\("[0-9A-F:]{1,80}"\)); retry-after (?:None|Some\([0-9]{1,20}\))'
+)
+
+
+def classify(event, reason):
+    event["category"] = "unclassified"
+    if type(reason) is not str or len(reason) > 512:
+        return
+    public = PUBLIC.fullmatch(reason)
+    if public:
+        purpose, digest, cause = public.groups()
+        category = "timeout" if "time budget" in cause else "http" if "HTTP" in cause else cause.split()[0]
+        event.update(category=category, resource=purpose, request_sha256=digest)
+    metadata = METADATA.fullmatch(reason)
+    if metadata:
+        event.update(category=metadata[2].lower(), resource="github", request_sha256=metadata[1])
+
+
+@contextmanager
+def measure(phase, action):
+    started = time.monotonic_ns()
+    event = dict(schema="wharf.promotion.diagnostic/v1", phase=phase["name"], action=action, result="exception", category=None, resource=None, request_sha256=None)
+    try:
+        yield event
+    except Refusal:
+        event["result"] = "refused"
+        raise
+    except OSError:
+        event["result"] = "unknown"
+        raise
+    finally:
+        event.update(checks=phase["checks"], elapsed_ms=(time.monotonic_ns() - started) // 1000000)
+        try:
+            print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+def stage(name):
+    def decorate(function):
+        @wraps(function)
+        def observed(held):
+            phase = dict(name=name, checks=0)
+            token = CURRENT.set(phase)
+            try:
+                with measure(phase, "stage") as event:
+                    answer = function(held)
+                    event["result"] = answer["state"]
+                    return answer
+            finally:
+                CURRENT.reset(token)
+        return observed
+    return decorate
+
+
 def check(repository, reference):
+    phase = CURRENT.get() or dict(name="standalone", checks=0)
+    phase["checks"] += 1
+    with measure(phase, "qualification") as event:
+        return verify(repository, reference, event)
+
+
+def verify(repository, reference, event):
     authority = identity()
     status, report = capture(["windtun", "check", "--repository", repository, "--marker", reference, "--json"])
     require(isinstance(report, dict) and set(report) == {"schema", "subject", "state", "qualified", "platform", "association", "promotion", "evidence", "reason"}, "qualification report fields differ")
     require(report["schema"] == "plumb.windtun.qualification/v1" and report["subject"] == {"repository": repository, "marker": reference}, "qualification report names another subject")
     require(report["promotion"] is False and report["association"] is None and report["platform"] == "linux-x86_64", "qualification report exceeds its role")
+    if report["qualified"] is False and report["state"] in ("refused", "unknown"):
+        classify(event, report["reason"])
     if status == 3 and report["state"] == "unknown" and report["qualified"] is False:
         raise OSError("current qualification is unknown")
     require(status == 0 and report["state"] == "qualified" and report["qualified"] is True and report["reason"] is None, "latest public qualification is not a complete current success")
+    event["result"] = "qualified"
     return {"reader": authority, "report": report}
 
 

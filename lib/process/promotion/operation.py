@@ -1,11 +1,10 @@
-import json
 import subprocess
 import tempfile
 from pathlib import Path
 
 from lib import parameters
 from lib.content import canonical
-from lib.process.promotion import assessment, control, material
+from lib.process.promotion import assessment, control, material, reader
 from lib.refusal import Refusal
 from lib.store import r2
 
@@ -35,6 +34,7 @@ def produce(bucket, expected):
     return result, key
 
 
+@reader.stage("prepare")
 def prepare(held):
     expected = basis(held)
     root = Path(held["source"]).resolve()
@@ -46,6 +46,7 @@ def prepare(held):
     return answer
 
 
+@reader.stage("read")
 def read(held):
     expected = basis(held)
     result, reference = material.restore(r2.configured(), held["digest"], expected)
