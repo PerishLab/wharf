@@ -38,7 +38,9 @@ def observed(context, needs):
     presence = json.loads(decided.get("presence") or "{}")
     selected = active_media(decided, presence, needs)
     media = {name: status(name, (decided.get(job, "skip"), presence.get(job, "skipped")), needs.get(job, {}).get("result")) for name, job in selected.items()}
-    state = "complete" if needs and all(need.get("result") in SETTLED for need in needs.values()) else "incomplete"
+    settled = needs and all(need.get("result") in SETTLED for need in needs.values())
+    required = (job for job in selected.values() if decided.get(job) == "run")
+    state = "complete" if settled and all(needs.get(job, {}).get("result") == "success" for job in required) else "incomplete"
     attempt = {"run": context["run"], "attempt": context["attempt"], "wharf": context["wharf"]}
     resolution = {}
     for name, job in selected.items():
