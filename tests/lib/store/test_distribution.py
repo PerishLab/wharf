@@ -62,11 +62,54 @@ class Record(unittest.TestCase):
         self.record(needs(cargo="failure"))
         self.assertEqual((self.standing()["state"], self.standing()["completed"]), ("incomplete", None))
 
+    def test_each_required_publisher_and_channel_must_succeed(self):
+        for job in (*DECIDED, "simplex"):
+            for result in ("skipped", "failure", "cancelled", None):
+                with self.subTest(job=job, result=result):
+                    held = needs()
+                    held["plan"]["outputs"][job] = "run"
+                    if result is None:
+                        held.pop(job, None)
+                    else:
+                        held[job] = {"result": result}
+                    fresh = distribution.observed(CONTEXT, held)
+                    self.assertEqual((fresh["state"], fresh["completed"]), ("incomplete", None))
+
+    def test_channel_skipped_after_preparation_failure_has_no_completion_proof(self):
+        held = needs(channel="skipped")
+        reference = plan.reference(plan.document(CONTEXT, {}, {}))
+        held["plan"]["outputs"]["plan-reference"] = json.dumps(reference)
+        self.record(held)
+        failed = self.standing()
+        self.assertEqual(failed["media"]["channel"], "unreached")
+        self.assertEqual((failed["state"], failed["completed"]), ("incomplete", None))
+        self.assertNotIn("plan", failed)
+        held["channel"]["result"] = "success"
+        self.record(held, attempt="2")
+        recovered = self.standing()
+        self.assertEqual((recovered["state"], recovered["completed"]["attempt"]), ("complete", "2"))
+        self.assertEqual(recovered["plan"], reference)
+        self.assertEqual(recovered["media"]["channel"], "pointed")
+
+    def test_planned_skips_can_complete_only_if_upstream_jobs_settled(self):
+        skipped = {job: "skipped" for job in DECIDED}
+        held = needs(**skipped)
+        held["plan"]["outputs"].update(dict.fromkeys(DECIDED, "skip"))
+        held["layer-1"]["result"] = "failure"
+        self.record(held)
+        self.assertEqual((self.standing()["state"], self.standing()["completed"]), ("incomplete", None))
+        held["layer-1"]["result"] = "skipped"
+        self.record(held, run="8")
+        recovered = self.standing()
+        self.assertEqual((recovered["state"], recovered["completed"]["run"]), ("complete", "8"))
+        self.assertEqual((recovered["media"]["channel"], recovered["media"]["binaries"]), ("present", "present"))
+
     def test_a_later_attempt_completes_what_an_earlier_one_left(self):
         self.record(needs(npm="failure", release="skipped", channel="skipped"))
-        self.record(needs(release="skipped"), attempt="2")
+        self.record(needs(), attempt="2")
         held = self.standing()
         self.assertEqual((held["state"], held["media"]["npm"], held["media"]["channel"]), ("complete", "published", "pointed"))
+        self.assertEqual(held["media"]["binaries"], "published")
         self.assertEqual(held["completed"]["attempt"], "2")
 
     def test_retained_planner_reference_stays_paired_with_first_completion(self):
@@ -81,6 +124,17 @@ class Record(unittest.TestCase):
         self.assertEqual(self.standing()["completed"]["attempt"], "2")
         self.assertEqual(self.standing()["plan"], reference)
         self.assertEqual(self.standing()["attempt"]["run"], "8")
+
+    def test_skipped_retry_keeps_the_first_completion_and_plan(self):
+        held = needs()
+        reference = plan.reference(plan.document(CONTEXT, {}, {}))
+        held["plan"]["outputs"]["plan-reference"] = json.dumps(reference)
+        self.record(held)
+        self.record(needs(channel="skipped"), run="8")
+        retry = self.standing()
+        self.assertEqual((retry["state"], retry["completed"]["run"], retry["attempt"]["run"]), ("complete", "7", "8"))
+        self.assertEqual(retry["plan"], reference)
+        self.assertEqual(retry["media"]["channel"], "pointed")
 
     def test_later_plan_never_attaches_to_a_legacy_completion(self):
         self.record(needs())
