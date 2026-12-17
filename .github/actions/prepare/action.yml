@@ -5,6 +5,10 @@ inputs:
     description: The preparations this unit names, separated by spaces
     required: false
     default: ""
+  product-checked-out:
+    description: The ship job has checked out the product beside Wharf
+    required: false
+    default: "false"
   node:
     description: The domain Node version, when the unit prepares node
     required: false
@@ -38,8 +42,20 @@ runs:
         env RUNSEAL_CHANNEL=stable RUNSEAL_VERSION= sh "$RUNNER_TEMP/manage-runseal.sh" install
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+    - name: Read Linux SSH tool declarations
+      if: contains(inputs.prepare, 'snapshot') && runner.os == 'Linux' && inputs.product-checked-out == 'true'
+      id: ssh
+      continue-on-error: true
+      working-directory: wharf
+      shell: bash
+      env:
+        PYTHONPATH: ""
+        PYTHONNOUSERSITE: "1"
+        WHARF_SOURCE: ../product
+      run: python3 -B -m scripts.plan ssh
+
     - name: Prepare Linux SSH test tools
-      if: contains(inputs.prepare, 'snapshot') && runner.os == 'Linux'
+      if: contains(inputs.prepare, 'snapshot') && runner.os == 'Linux' && (steps.ssh.outcome != 'success' || steps.ssh.outputs.server != 'skip')
       shell: bash
       run: |
         sudo apt-get update -o Acquire::Retries=0 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30

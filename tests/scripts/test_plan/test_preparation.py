@@ -270,3 +270,27 @@ class Machines(unittest.TestCase):
         self.assertIn('required: false\n    default: ""', action.split("  node:", 1)[0])
         for step in action.split("    - name: ")[1:]:
             self.assertIn("contains(inputs.prepare,", step)
+
+    def test_only_ship_snapshots_with_a_product_can_skip_the_linux_server(self):
+        flag = 'product-checked-out: "true"'
+        ship = Path(".github/workflows/ship.yml").read_text()
+        seats = ("plan", "layer-1", "layer-2", "layer-3", "layer-4", "npm", "oci", "chart", "release", "cfworker", "cargo", "simplex")
+        self.assertEqual(ship.count(flag), len(seats))
+        for name in seats:
+            job = re.split(r"\n  [a-z0-9-]+:\n", ship.split(f"\n  {name}:\n", 1)[1], 1)[0]
+            prepare = "${{ join(matrix.prepare, ' ') }}" if name.startswith("layer-") else "snapshot"
+            self.assertRegex(job.split("uses: ./wharf/.github/actions/product", 1)[1], "prepare: " + re.escape(prepare) + r"[^\n]*\n +" + flag)
+        for path in Path(".github/workflows").glob("*.yml"):
+            if path.name != "ship.yml":
+                self.assertNotIn("product-checked-out:", path.read_text())
+        action = Path(".github/actions/prepare/action.yml").read_text()
+        self.assertIn('default: "false"', action.split("  product-checked-out:", 1)[1].split("  node:", 1)[0])
+        probe, install = action.split("    - name: Read Linux SSH", 1)[1].split("    - name: Prepare Linux SSH", 1)
+        condition = "contains(inputs.prepare, 'snapshot') && runner.os == 'Linux' && "
+        self.assertIn(condition + "inputs.product-checked-out == 'true'", probe)
+        self.assertIn("working-directory: wharf", probe)
+        self.assertIn('PYTHONPATH: ""\n        PYTHONNOUSERSITE: "1"', probe)
+        self.assertIn("WHARF_SOURCE: ../product\n      run: python3 -B -m scripts.plan ssh", probe)
+        self.assertIn("continue-on-error: true", probe)
+        self.assertIn(condition + "(steps.ssh.outcome != 'success' || steps.ssh.outputs.server != 'skip')", install)
+        self.assertRegex(install, r"sudo apt-get update .*\n +sudo apt-get install -y --no-install-recommends openssh-server")

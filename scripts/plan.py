@@ -12,7 +12,7 @@ from lib.media import cfworker, node, npm, release
 from lib.media.depot import configuration as depot_configuration
 from lib.media.release import completion, planning
 from lib.media.release.planning import BUILD, UNITS, unit
-from lib.identity.guard import configuration as guard_configuration, coverage, material, pull, snapshot
+from lib.identity.guard import configuration as guard_configuration, coverage, material, pull, replay, snapshot
 from lib.identity.bind import inventory
 from lib.process import git
 from lib.process.promotion import preflight
@@ -272,14 +272,18 @@ def check(held):
     return {"repository": held["repository"], "marker": held["marker"], "channel": marker.channel(held["marker"])}
 
 
-ACTIONS = {"record": record, "check": check, "source": source, "named": named}
+def ssh(held):
+    return parameters.answer({"server": "skip" if replay.without_server(held["source"]) else "install"})
+
+
+ACTIONS = {"record": record, "check": check, "source": source, "named": named, "ssh": ssh}
 
 
 def main(argv=None):
     given = sys.argv[1:] if argv is None else argv
     try:
         action, rest = parameters.acted("plan", ACTIONS, given)
-        values, origins = parameters.resolve(action, {"record": TAKEN, "check": ("repository", "marker"), "source": ("source",), "named": ("repository",)}[action], rest)
+        values, origins = parameters.resolve(action, {"record": TAKEN, "check": ("repository", "marker"), "source": ("source",), "named": ("repository",), "ssh": ("source",)}[action], rest)
         print("\n".join(parameters.report(values, origins)), file=sys.stderr)
         result = ACTIONS[action](values)
     except Refusal as refusal:
