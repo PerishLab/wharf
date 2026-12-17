@@ -1,5 +1,6 @@
 import json
 import os
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,14 +16,34 @@ from lib.identity.guard.pull import Held
 INDEX = registry.KNOWN["perish"]["index"]
 SOURCE = "sparse+" + INDEX
 MANAGED = (*evidence.TOOLS[:2], "simplex")
+SERVER_FREE = {*MANAGED, "git", "ssh-keygen"}
+PLATFORMS = {"linux-x86_64", "linux-aarch64", "darwin-aarch64", "darwin-x86_64", "windows-x86_64"}
+MANIFEST_LIMIT = 65536
 
 
-def workflow_programs(seat, depth=0):
+def known_tool(item):
+    if not isinstance(item, dict) or not isinstance(item.get("program"), str):
+        return False
+    if "platform" not in item:
+        return set(item) == {"program"}
+    platforms = item["platform"]
+    if set(item) != {"program", "platform"} or not isinstance(platforms, list) or not platforms:
+        return False
+    return all(isinstance(name, str) and name in PLATFORMS for name in platforms) and len(set(platforms)) == len(platforms)
+
+
+def workflow_programs(seat, depth=0, strict=False):
     if depth > 8:
         raise Refusal("release snapshot workflow.tool nests too deeply")
+    if strict and (not seat or not isinstance(seat, (dict, list))):
+        raise Refusal("incomplete workflow.tool declaration")
     if isinstance(seat, dict):
-        return {name for child in seat.values() for name in workflow_programs(child, depth + 1)}
+        if strict and any(not key.strip() for key in seat):
+            raise Refusal("empty workflow.tool key")
+        return {name for child in seat.values() for name in workflow_programs(child, depth + 1, strict)}
     if isinstance(seat, list):
+        if strict and not all(known_tool(item) for item in seat):
+            raise Refusal("unknown workflow.tool entry")
         return {item["program"] for item in seat if isinstance(item, dict) and isinstance(item.get("program"), str)}
     return set()
 
@@ -37,17 +58,47 @@ def declared_tools(root, paths):
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refusal("release snapshot plumb.toml is unreadable") from error
+    return programs(document)
+
+
+def programs(document, strict=False):
     workflow = document.get("workflow")
     if workflow is None:
         return set()
     if not isinstance(workflow, dict):
         raise Refusal("release snapshot workflow declaration must be a table")
+    if strict and set(workflow) != {"tool"}:
+        raise Refusal("unknown workflow declaration")
     tool = workflow.get("tool")
     if tool is None:
         return set()
     if not isinstance(tool, dict):
         raise Refusal("release snapshot workflow.tool declaration must be a table")
-    return workflow_programs(tool)
+    return workflow_programs(tool, strict=strict)
+
+
+def product_manifest(root):
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        descriptor = os.open("plumb.toml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MANIFEST_LIMIT:
+            raise Refusal("unsafe snapshot tool manifest")
+        body = stream.read(MANIFEST_LIMIT + 1)
+        if len(body) != info.st_size:
+            raise Refusal("snapshot tool manifest changed")
+        return tomllib.loads(body.decode("utf-8"))
+
+
+def without_server(root):
+    try:
+        names = programs(product_manifest(root), strict=True)
+        return bool(names) and names <= SERVER_FREE
+    except (OSError, ValueError, RecursionError, OverflowError):
+        return False
 
 
 def extra_tools(root, paths):

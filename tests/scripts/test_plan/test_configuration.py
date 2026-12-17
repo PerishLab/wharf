@@ -1,14 +1,78 @@
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 import urllib.error
+from pathlib import Path
 
 from lib.content import canonical
 from lib.content.static import evidence
-from lib.identity.guard import configuration
+from lib.identity.guard import configuration, replay
 from lib.media import depot
 from lib.refusal import Refusal
 
 BASE = configuration.BASE
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux snapshot preparation")
+class ToolDeclarations(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "product"
+        self.root.mkdir()
+        self.path = self.root / "plumb.toml"
+        self.client = '[[workflow.tool.guard.test]]\nprogram = "ssh-keygen"\n'
+
+    def test_ship_reads_the_product_as_data_and_answers_only_the_server_decision(self):
+        output = self.root.parent / "output"
+        env = dict(os.environ, WHARF_SOURCE=str(self.root), GITHUB_OUTPUT=str(output), PYTHONPATH="", PYTHONNOUSERSITE="1")
+        for name in ("sitecustomize.py", "tomllib.py", "scripts/__init__.py"):
+            target = self.root / name
+            target.parent.mkdir(exist_ok=True)
+            target.write_text("raise SystemExit('product module loaded')")
+        platforms = 'platform = ["linux-x86_64", "linux-aarch64", "darwin-aarch64", "darwin-x86_64"]\n'
+        plumb = "".join(f'[[workflow.tool.guard.test]]\nprogram = "{name}"\n' for name in ("node", "pnpm", "git")) + self.client + platforms
+        hardrig = '[[workflow.tool.guard.test]]\nprogram = "sshd"\n' + platforms
+        for text, expected in ((plumb, "skip"), (hardrig, "install")):
+            self.path.write_text(text)
+            output.write_bytes(b"")
+            result = subprocess.run([sys.executable, "-B", "-m", "scripts.plan", "ssh"], env=env, capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout), {"server": expected})
+            self.assertEqual(output.read_text(), f"server={expected}\n")
+
+    def test_incomplete_or_unrecognized_tool_trees_keep_the_server(self):
+        invalid = ("", "workflow = [", "workflow = 1", "[workflow]", "[workflow.tool]", "workflow.tool = []",
+                   "[[workflow.tool.guard.test]]", "workflow.tool.guard.test = [1]", self.client + "extra = true",
+                   self.client + "[[workflow.tools.guard.test]]\nprogram='sshd'", "[[workflow.tool.guard.'']]\nprogram='git'")
+        mixed = ("[]", "{}", "1", "[{program=1}]", "[{program=''}]", "[{program='custom'}]", "[{program='sshd'}]",
+                 "[{program='/usr/sbin/sshd'}]", "[{program='bin/ssh-keygen'}]", "[{program='git', tool={program='sshd'}}]")
+        deep = self.client + "[[workflow.tool." + "a." * 9 + "test]]\nprogram='git'"
+        platforms = ("[]", "1", '"linux-x86_64"', "['unknown']", "['linux-x86_64', {}]", "['linux-x86_64', 'linux-x86_64']")
+        branches = (self.client + "[workflow.tool.ship]\nsmoke = " + entry for entry in mixed)
+        for text in (*invalid, deep, *branches, *(self.client + "platform = " + value for value in platforms)):
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                self.assertFalse(replay.without_server(self.root))
+
+    def test_only_a_bounded_regular_manifest_in_the_product_is_eligible(self):
+        self.assertFalse(replay.without_server(self.root))
+        for body in (b"\xff", self.client.encode() + b" " * replay.MANIFEST_LIMIT):
+            self.path.write_bytes(body)
+            self.assertFalse(replay.without_server(self.root))
+        self.path.write_text(self.client)
+        self.assertTrue(replay.without_server(self.root))
+        link = self.root.parent / "link"
+        link.symlink_to(self.root)
+        self.assertFalse(replay.without_server(link))
+        other = self.path.rename(self.root.parent / "other")
+        self.path.symlink_to(other)
+        self.assertFalse(replay.without_server(self.root))
+        self.path.unlink()
+        os.mkfifo(self.path)
+        self.assertFalse(replay.without_server(self.root))
 
 
 def make_generation(version="v0.90.0", body=b"level = 1\n", prior=None, created="2026-11-25T00:00:00Z"):
